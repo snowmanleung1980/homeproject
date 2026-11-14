@@ -27,3 +27,16 @@ Desktop.ini
 *.mov
 *.psd
 *.zip
+
+# Old IAQ folder names are Windows junctions into iaq-report/
+/excel_db/
+/raw data processing/
+/export perset/
+
+# Export development scratch (kept on disk, not in the repo)
+iaq-report/export-perset/_export_test/
+iaq-report/export-perset/_export_test_run.ps1
+iaq-report/export-perset/*.backup-before-export.xlsm
+
+# Local temp scripts
+/_tmp_*.ps1
