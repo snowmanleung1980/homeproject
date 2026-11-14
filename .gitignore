@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# photo-picker runtime data (app still uses these; not stored in the repo)
+photo-picker/data/
+photo-picker/cache/
+photo-picker/db/
+photo-picker/output/
+
+# PlatformIO build output
+**/.pio/
+
+# Dependencies and OS files
+node_modules/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Large media
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.psd
+*.zip

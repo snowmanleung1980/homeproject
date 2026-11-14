@@ -1,0 +1,14 @@
+pillow
+pillow-heif
+rawpy
+opencv-python-headless
+imagehash
+numpy
+psutil
+fastapi
+uvicorn[standard]
+httpx
+pyyaml
+# CLIP 美學評分 (CPU 版 torch 請用: pip install torch --index-url https://download.pytorch.org/whl/cpu)
+torch
+open_clip_torch

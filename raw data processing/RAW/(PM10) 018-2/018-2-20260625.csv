@@ -1,0 +1,107 @@
+TrakPro Version 5.0.0.24 ASCII Data File
+
+Instrument Name:,SidePak Aerosol Monitor
+Model Number:,AM520
+Serial Number:,5202403004
+Test Name:,Test 1
+Start Date:,06/25/2026
+Start Time:,10:18:17
+Duration (dd:hh:mm:ss):,00:01:35:00
+Log Interval (mm:ss):,05:00
+Number of points:,19
+Description:,
+
+Statistics Channel: ,Aerosol
+,Units:,mg/m³
+,Average:,0.022
+,Minimum:,0.012
+,Time of Minimum:,11:18:17
+,Date of Minimum:,06/25/2026
+,Maximum:,0.044
+,Time of Maximum:,10:53:17
+,Date of Maximum:,06/25/2026
+
+,TWA:,0.004
+
+Calibration Sensor: ,Aerosol
+,Cal factor:,1
+,Cal date:,04/24/2026
+,Cal name:,Factory
+
+Date,Time,Concentration
+MM/dd/yyyy,HH:mm:ss,mg/m³
+06/25/2026,10:23:17,0.017
+06/25/2026,10:28:17,0.017
+06/25/2026,10:33:17,0.019
+06/25/2026,10:38:17,0.018
+06/25/2026,10:43:17,0.018
+06/25/2026,10:48:17,0.018
+06/25/2026,10:53:17,0.044
+06/25/2026,10:58:17,0.016
+06/25/2026,11:03:17,0.013
+06/25/2026,11:08:17,0.013
+06/25/2026,11:13:17,0.013
+06/25/2026,11:18:17,0.012
+06/25/2026,11:23:17,0.04
+06/25/2026,11:28:17,0.037
+06/25/2026,11:33:17,0.023
+06/25/2026,11:38:17,0.024
+06/25/2026,11:43:17,0.024
+06/25/2026,11:48:17,0.024
+06/25/2026,11:53:17,0.025
+
+Instrument Name:,SidePak Aerosol Monitor
+Model Number:,AM520
+Serial Number:,5202403004
+Test Name:,Test 2
+Start Date:,06/25/2026
+Start Time:,12:42:53
+Duration (dd:hh:mm:ss):,00:02:00:00
+Log Interval (mm:ss):,05:00
+Number of points:,24
+Description:,
+
+Statistics Channel: ,Aerosol
+,Units:,mg/m³
+,Average:,0.023
+,Minimum:,0.016
+,Time of Minimum:,01:07:53
+,Date of Minimum:,06/25/2026
+,Maximum:,0.034
+,Time of Maximum:,01:17:53
+,Date of Maximum:,06/25/2026
+
+,TWA:,0.006
+
+Calibration Sensor: ,Aerosol
+,Cal factor:,1
+,Cal date:,04/24/2026
+,Cal name:,Factory
+
+Date,Time,Concentration
+MM/dd/yyyy,HH:mm:ss,mg/m³
+06/25/2026,12:47:53,0.022
+06/25/2026,12:52:53,0.019
+06/25/2026,12:57:53,0.018
+06/25/2026,13:02:53,0.017
+06/25/2026,13:07:53,0.016
+06/25/2026,13:12:53,0.021
+06/25/2026,13:17:53,0.034
+06/25/2026,13:22:53,0.024
+06/25/2026,13:27:53,0.026
+06/25/2026,13:32:53,0.025
+06/25/2026,13:37:53,0.025
+06/25/2026,13:42:53,0.026
+06/25/2026,13:47:53,0.025
+06/25/2026,13:52:53,0.023
+06/25/2026,13:57:53,0.024
+06/25/2026,14:02:53,0.023
+06/25/2026,14:07:53,0.023
+06/25/2026,14:12:53,0.025
+06/25/2026,14:17:53,0.023
+06/25/2026,14:22:53,0.023
+06/25/2026,14:27:53,0.023
+06/25/2026,14:32:53,0.021
+06/25/2026,14:37:53,0.021
+06/25/2026,14:42:53,0.02
+

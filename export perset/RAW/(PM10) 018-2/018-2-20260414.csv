@@ -1,0 +1,43 @@
+TrakPro Version 5.0.0.24 ASCII Data File
+
+Instrument Name:,SidePak Aerosol Monitor
+Model Number:,AM520
+Serial Number:,5202403004
+Test Name:,Test 1
+Start Date:,04/14/2026
+Start Time:,10:14:18
+Duration (dd:hh:mm:ss):,00:00:50:00
+Log Interval (mm:ss):,05:00
+Number of points:,10
+Description:,
+
+Statistics Channel: ,Aerosol
+,Units:,mg/m³
+,Average:,0.035
+,Minimum:,0.024
+,Time of Minimum:,10:24:18
+,Date of Minimum:,04/14/2026
+,Maximum:,0.056
+,Time of Maximum:,10:34:18
+,Date of Maximum:,04/14/2026
+
+,TWA:,0.004
+
+Calibration Sensor: ,Aerosol
+,Cal factor:,1
+,Cal date:,02/04/2026
+,Cal name:,Factory
+
+Date,Time,Concentration
+MM/dd/yyyy,HH:mm:ss,mg/m³
+04/14/2026,10:19:18,0.027
+04/14/2026,10:24:18,0.024
+04/14/2026,10:29:18,0.033
+04/14/2026,10:34:18,0.056
+04/14/2026,10:39:18,0.042
+04/14/2026,10:44:18,0.043
+04/14/2026,10:49:18,0.037
+04/14/2026,10:54:18,0.03
+04/14/2026,10:59:18,0.025
+04/14/2026,11:04:18,0.035
+

@@ -1,0 +1,108 @@
+"""相似照片分組: 短時間內連拍/姿勢略不同的照片歸為一組, 每組只保留最好的 1~2 張。
+相似度優先用 CLIP 特徵 (餘弦相似度), 沒有特徵時退回 pHash。"""
+import math
+
+import numpy as np
+
+
+def emb_to_blob(v) -> bytes:
+    return np.asarray(v, dtype=np.float16).tobytes()
+
+
+def blob_to_emb(b):
+    if not b:
+        return None
+    return np.frombuffer(b, dtype=np.float16).astype(np.float32)
+
+
+def _sim(a: dict, b: dict, ham_thr: int):
+    """回傳 (相似度 0~1)。無特徵時用 pHash: 距離<=門檻 視為 1.0, 否則 0.0。"""
+    if a["emb"] is not None and b["emb"] is not None:
+        return float(a["emb"] @ b["emb"])
+    return 1.0 if bin(a["h"] ^ b["h"]).count("1") <= ham_thr else 0.0
+
+
+def group_items(items: list[dict], sim_thr: float, near_dup: float, keep: int, window: float, max_span: float, ham_thr: int):
+    """items 需依 ts 排序, 每筆含 id/ts/h/emb/score。
+    回傳 (groups: list[list[item]] 組內依分數由高到低, kept: set[id])。"""
+    n = len(items)
+    parent = list(range(n))
+    lo = [it["ts"] for it in items]
+    hi = [it["ts"] for it in items]
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(n):
+        j = i - 1
+        while j >= 0 and items[i]["ts"] - items[j]["ts"] <= window:
+            if _sim(items[i], items[j], ham_thr) >= sim_thr:
+                ri, rj = find(i), find(j)
+                if ri != rj and max(hi[ri], hi[rj]) - min(lo[ri], lo[rj]) <= max_span:
+                    parent[rj] = ri  # 限制單一組的時間跨度, 避免長串連續場景被連成一大組
+                    lo[ri], hi[ri] = min(lo[ri], lo[rj]), max(hi[ri], hi[rj])
+            j -= 1
+
+    buckets: dict[int, list[dict]] = {}
+    for i in range(n):
+        buckets.setdefault(find(i), []).append(items[i])
+
+    groups, kept = [], set()
+    for members in buckets.values():
+        members.sort(key=lambda m: -(m["score"] or 0))
+        chosen = [members[0]]
+        for m in members[1:]:
+            if len(chosen) >= keep:
+                break
+            # 第二張以後必須和已保留的有明顯差異, 否則等於留了兩張一樣的
+            if all(_sim(m, c, ham_thr) < near_dup for c in chosen):
+                chosen.append(m)
+        kept.update(c["id"] for c in chosen)
+        groups.append(members)
+    return groups, kept
+
+
+def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) -> dict:
+    """讀取批次的照片, 分組並更新 dup_of / grp / cand。可隨時重跑, 不需重新評分。"""
+    g = cfg.get("grouping", {})
+    b = conn.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
+    sim = sim if sim is not None else (b["sim"] if b["sim"] is not None else g.get("sim", 0.9))
+    keep = keep if keep is not None else (b["keep_n"] if b["keep_n"] is not None else g.get("keep", 2))
+    window = window if window is not None else g.get("window_sec", 180)
+
+    rows = conn.execute(
+        """SELECT id, ts, phash, local_score, emb FROM photos
+           WHERE batch_id=? AND status='prepped' AND reject_reason IS NULL ORDER BY ts""",
+        (bid,),
+    ).fetchall()
+    items = [
+        {"id": r["id"], "ts": r["ts"] or 0, "h": int(r["phash"], 16), "emb": blob_to_emb(r["emb"]), "score": r["local_score"]}
+        for r in rows
+    ]
+    groups, kept = group_items(
+        items, float(sim), float(g.get("near_dup", 0.97)), int(keep), float(window),
+        float(g.get("max_span_sec", 300)), int(cfg.get("dup_hamming", 6)),
+    )
+
+    drops, grp_map = [], []
+    for members in groups:
+        top = members[0]["id"]
+        for m in members:
+            grp_map.append((top, m["id"]))
+            if m["id"] not in kept:
+                drops.append((top, m["id"]))
+
+    valid = sorted((it for it in items if it["id"] in kept), key=lambda it: -(it["score"] or 0))
+    total = conn.execute("SELECT COUNT(*) FROM photos WHERE batch_id=? AND status!='error'", (bid,)).fetchone()[0]
+    n_b = max(1, math.ceil(total * (b["b_ratio"] or 0.3)))
+    cand = [(it["id"],) for it in valid[:n_b]]
+
+    with conn:
+        conn.execute("UPDATE photos SET dup_of=NULL, cand=0, grp=NULL WHERE batch_id=?", (bid,))
+        conn.executemany("UPDATE photos SET grp=? WHERE id=?", grp_map)
+        conn.executemany("UPDATE photos SET dup_of=? WHERE id=?", drops)
+        conn.executemany("UPDATE photos SET cand=1 WHERE id=?", cand)
+    return {"groups": len(groups), "dropped": len(drops), "cand": len(cand), "sim": sim, "keep": keep, "has_emb": sum(1 for it in items if it["emb"] is not None), "n": len(items)}
