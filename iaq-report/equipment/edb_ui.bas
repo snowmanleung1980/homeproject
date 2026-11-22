@@ -2,14 +2,17 @@ Attribute VB_Name = "edb_ui"
 Option Explicit
 
 '==========================================================
-' ENV Equipment UI layer
+' ENV Equipment UI layer (IAQ DB shared)
 ' Windows x64 + Excel VBA7 64-bit ONLY
 '
-' Requires module: edb.bas (database engine)
+' Requires module: edb.bas (database engine -> IAQ.db)
+' Optional modules: pdb_ui.bas (Project List), rdb_ui.bas (RAW)
 ' Requires file:   sqlite3.dll beside this workbook
 '
 ' Run UI_Setup once to build the Home, Editor, Calibration
 ' and Due_List sheets. Then use the buttons on each sheet.
+' After importing pdb_ui / rdb_ui, also run ProjectUI_Setup
+' and RawUI_Setup (or UI_SetupAll).
 '
 ' Data flow (plan A):
 '   Save writes the SQLite database AND the source row in
@@ -17,7 +20,7 @@ Option Explicit
 '   consistent with UI edits.
 '
 ' Public macros:
-'   UI_Setup, UI_LoadEquipment, UI_SaveEquipment
+'   UI_Setup, UI_SetupAll, UI_LoadEquipment, UI_SaveEquipment
 '   UI_NewEquipment, UI_ToggleSuspend, UI_ClearForm
 '   UI_OpenEditor, UI_OpenCalibration
 '   UI_LoadCalibration, UI_AddCalibration
@@ -146,30 +149,37 @@ Public Sub UI_Setup(Optional ByVal quiet As Boolean = False)
     ws.Cells.Clear
     DeleteSheetButtons ws
 
-    ws.Range("A1").Value2 = "ENV Equipment Database"
+    ws.Range("A1").Value2 = "IAQ Database"
     ws.Range("A1").Font.Bold = True
     ws.Range("A1").Font.Size = 16
     ws.Range("A2").Value2 = "SQLite database: " & DatabasePath()
+    ws.Range("A3").Value2 = "三路入口：Equipment / Project List / RAW data management"
 
-    MakeButton ws, ws.Range("A4"), "Open equipment editor", "UI_OpenEditor"
-    MakeButton ws, ws.Range("C4"), "Add new equipment", "UI_NewEquipment"
-    MakeButton ws, ws.Range("A6"), "Calibration records", "UI_OpenCalibration"
-    MakeButton ws, ws.Range("C6"), "Calibration due list", "UI_ShowDueList"
-    MakeButton ws, ws.Range("A8"), "Sync sheets to DB (all)", "ENV_UpdateAllRecords"
-    MakeButton ws, ws.Range("C8"), "Test SQLite connection", "ENV_TestSQLiteConnection"
+    MakeButton ws, ws.Range("A5"), "Open equipment editor", "UI_OpenEditor"
+    MakeButton ws, ws.Range("C5"), "Add new equipment", "UI_NewEquipment"
+    MakeButton ws, ws.Range("A7"), "Calibration records", "UI_OpenCalibration"
+    MakeButton ws, ws.Range("C7"), "Calibration due list", "UI_ShowDueList"
+    MakeButton ws, ws.Range("A9"), "Sync equipment sheets to DB", "ENV_UpdateAllRecords"
+    MakeButton ws, ws.Range("C9"), "Test SQLite connection", "ENV_TestSQLiteConnection"
+    MakeButton ws, ws.Range("A11"), "Project List home", "ProjectUI_OpenHome"
+    MakeButton ws, ws.Range("C11"), "RAW data home", "RawUI_OpenHome"
 
-    ws.Range("A11").Value2 = "Total equipment:"
-    ws.Range("A12").Value2 = "Active:"
-    ws.Range("A13").Value2 = "Suspended:"
-    ws.Range("A14").Value2 = "Overdue calibrations:"
-    ws.Range("A15").Value2 = "Last refresh:"
-    ws.Range("A11:A15").Font.Bold = True
-    DefineName "s_total", ws.Range("B11")
-    DefineName "s_active", ws.Range("B12")
-    DefineName "s_suspended", ws.Range("B13")
-    DefineName "s_overdue", ws.Range("B14")
-    DefineName "s_refresh", ws.Range("B15")
-    MakeButton ws, ws.Range("C11"), "Refresh statistics", "UI_RefreshDashboard"
+    ws.Range("A14").Value2 = "Total equipment:"
+    ws.Range("A15").Value2 = "Active:"
+    ws.Range("A16").Value2 = "Suspended:"
+    ws.Range("A17").Value2 = "Overdue calibrations:"
+    ws.Range("A18").Value2 = "Projects (active):"
+    ws.Range("A19").Value2 = "RAW files registered:"
+    ws.Range("A20").Value2 = "Last refresh:"
+    ws.Range("A14:A20").Font.Bold = True
+    DefineName "s_total", ws.Range("B14")
+    DefineName "s_active", ws.Range("B15")
+    DefineName "s_suspended", ws.Range("B16")
+    DefineName "s_overdue", ws.Range("B17")
+    DefineName "s_projects", ws.Range("B18")
+    DefineName "s_raw_files", ws.Range("B19")
+    DefineName "s_refresh", ws.Range("B20")
+    MakeButton ws, ws.Range("C14"), "Refresh statistics", "UI_RefreshDashboard"
 
     ws.Columns("A").ColumnWidth = 26
     ws.Columns("B").ColumnWidth = 30
@@ -243,7 +253,17 @@ Public Sub UI_Setup(Optional ByVal quiet As Boolean = False)
     Application.EnableEvents = oldEvents
     Application.ScreenUpdating = oldScreen
 
-    If Not quiet Then MsgBox "UI setup complete." & vbCrLf & vbCrLf & "Sheets ready: Home, Editor, Calibration, Due_List." & vbCrLf & "Use the buttons on each sheet.", vbInformation, "UI Setup"
+    If Not quiet Then MsgBox "Equipment UI setup complete." & vbCrLf & vbCrLf & "Sheets ready: Home, Editor, Calibration, Due_List." & vbCrLf & "Also run ProjectUI_Setup and RawUI_Setup (or UI_SetupAll).", vbInformation, "UI Setup"
+
+End Sub
+
+Public Sub UI_SetupAll(Optional ByVal quiet As Boolean = False)
+
+    UI_Setup True
+    ProjectUI_Setup True
+    RawUI_Setup True
+
+    If Not quiet Then MsgBox "IAQ UI setup complete." & vbCrLf & vbCrLf & "Equipment + Project List + RAW sheets are ready." & vbCrLf & DatabasePath(), vbInformation, "IAQ UI Setup"
 
 End Sub
 
@@ -778,11 +798,11 @@ Private Sub BackupDatabase()
     folder = ThisWorkbook.Path & Application.PathSeparator & "backup"
     If Len(Dir$(folder, vbDirectory)) = 0 Then MkDir folder
 
-    dst = folder & Application.PathSeparator & "ENV_Equipment_" & Format$(Now, "yyyymmdd_hhnnss") & ".db"
+    dst = folder & Application.PathSeparator & "IAQ_" & Format$(Now, "yyyymmdd_hhnnss") & ".db"
     FileCopy src, dst
 
     Set files = New Collection
-    f = Dir$(folder & Application.PathSeparator & "ENV_Equipment_*.db")
+    f = Dir$(folder & Application.PathSeparator & "IAQ_*.db")
 
     Do While Len(f) > 0
         files.Add f
@@ -1217,6 +1237,12 @@ Public Sub UI_RefreshDashboard(Optional ByVal quiet As Boolean = False)
     FRange("s_active").Value2 = ScalarLong("SELECT COUNT(*) FROM equipment WHERE record_status='ACTIVE';")
     FRange("s_suspended").Value2 = ScalarLong("SELECT COUNT(*) FROM equipment WHERE record_status='SUSPENDED';")
     FRange("s_overdue").Value2 = ScalarLong("SELECT COUNT(*) FROM vw_calibration_due WHERE due_status='OVERDUE';")
+
+    On Error Resume Next
+    FRange("s_projects").Value2 = ScalarLong("SELECT COUNT(*) FROM project WHERE record_status='ACTIVE';")
+    FRange("s_raw_files").Value2 = ScalarLong("SELECT COUNT(*) FROM raw_file WHERE import_status <> 'DELETED';")
+    On Error GoTo Failed
+
     FRange("s_refresh").Value2 = Format$(Now, "yyyy-mm-dd hh:nn:ss")
 
     CloseDB

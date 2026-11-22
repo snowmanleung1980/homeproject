@@ -2,13 +2,15 @@ Attribute VB_Name = "edb"
 Option Explicit
 
 '==========================================================
-' ENV Equipment SQLite
+' IAQ SQLite engine (equipment + project + raw registry)
 ' Windows x64 + Excel VBA7 64-bit ONLY
 '
 ' Required file:
 '   sqlite3.dll (Windows x64)
 '
 ' Place sqlite3.dll beside this workbook.
+' Unified database file: IAQ.db
+' Legacy ENV_Equipment.db may remain as a rollback copy.
 '
 ' Public macros:
 '   ENV_TestSQLiteConnection
@@ -20,7 +22,7 @@ Option Explicit
 ' No line-continuation characters are used.
 '==========================================================
 
-Private Const DB_FILE As String = "ENV_Equipment.db"
+Private Const DB_FILE As String = "IAQ.db"
 Private Const SQLITE_ROW As Long = 100
 Private Const SQLITE_DONE As Long = 101
 
@@ -546,13 +548,35 @@ Private Sub CreateSchema()
 
     RunSQL "CREATE TABLE IF NOT EXISTS equipment_excel_raw (equipment_no TEXT NOT NULL,source_sheet TEXT NOT NULL,column_number INTEGER NOT NULL,header_text TEXT,value_text TEXT,PRIMARY KEY(equipment_no,column_number),FOREIGN KEY(equipment_no) REFERENCES equipment(equipment_no) ON DELETE CASCADE);"
 
+    RunSQL "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY NOT NULL,value TEXT,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+
+    RunSQL "CREATE TABLE IF NOT EXISTS project (project_id INTEGER PRIMARY KEY AUTOINCREMENT,project_key TEXT NOT NULL UNIQUE,quotation_no TEXT,tla_report_no TEXT,tla_dos_no TEXT,sgs_report_no TEXT,company TEXT,contact_person TEXT,telephone TEXT,email TEXT,category TEXT,scope_type TEXT,site_premises TEXT,measurement_date TEXT,status TEXT NOT NULL DEFAULT 'PLANNED',year INTEGER,source_team TEXT,contract_amount REAL,project_amount REAL,area_m2 REAL,primary_points INTEGER,duplicate_points INTEGER,oa_points INTEGER,fb_points INTEGER,total_points INTEGER,remark TEXT,record_status TEXT NOT NULL DEFAULT 'ACTIVE',source_sheet TEXT,source_row INTEGER,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+
+    RunSQL "CREATE TABLE IF NOT EXISTS raw_file (raw_file_id INTEGER PRIMARY KEY AUTOINCREMENT,file_name TEXT NOT NULL,original_path TEXT,stored_path TEXT,equipment_short_id TEXT,equipment_no TEXT,logging_date TEXT,parameter TEXT,format_family TEXT,project_id INTEGER,file_size INTEGER,file_sha256 TEXT,row_count INTEGER,import_status TEXT NOT NULL DEFAULT 'REGISTERED',parse_notes TEXT,notes TEXT,imported_by TEXT,imported_at TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(project_id) REFERENCES project(project_id),FOREIGN KEY(equipment_no) REFERENCES equipment(equipment_no),UNIQUE(file_name,logging_date,equipment_short_id));"
+
     RunSQL "CREATE INDEX IF NOT EXISTS idx_equipment_status ON equipment(record_status);"
     RunSQL "CREATE INDEX IF NOT EXISTS idx_equipment_serial ON equipment(serial_number);"
     RunSQL "CREATE INDEX IF NOT EXISTS idx_full_due ON equipment(next_full_calibration_date);"
     RunSQL "CREATE INDEX IF NOT EXISTS idx_point_due ON equipment(next_point_calibration_date);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_project_key ON project(project_key);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_project_company ON project(company);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_project_status ON project(status);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_project_year ON project(year);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_project_quotation ON project(quotation_no);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_project_record_status ON project(record_status);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_raw_file_short ON raw_file(equipment_short_id);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_raw_file_date ON raw_file(logging_date);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_raw_file_param ON raw_file(parameter);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_raw_file_status ON raw_file(import_status);"
+    RunSQL "CREATE INDEX IF NOT EXISTS idx_raw_file_project ON raw_file(project_id);"
 
     RunSQL "CREATE VIEW IF NOT EXISTS vw_active_equipment AS SELECT * FROM equipment WHERE record_status='ACTIVE';"
     RunSQL "CREATE VIEW IF NOT EXISTS vw_suspended_equipment AS SELECT * FROM equipment WHERE record_status='SUSPENDED';"
+    RunSQL "CREATE VIEW IF NOT EXISTS vw_active_project AS SELECT * FROM project WHERE record_status='ACTIVE';"
+    RunSQL "CREATE VIEW IF NOT EXISTS vw_raw_file_active AS SELECT * FROM raw_file WHERE import_status <> 'DELETED';"
+
+    RunSQL "INSERT OR IGNORE INTO schema_meta(key,value,updated_at) VALUES ('schema_name','IAQ',datetime('now'));"
+    RunSQL "INSERT OR IGNORE INTO schema_meta(key,value,updated_at) VALUES ('schema_version','1',datetime('now'));"
 
 End Sub
 

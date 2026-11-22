@@ -38,5 +38,8 @@ iaq-report/export-perset/_export_test/
 iaq-report/export-perset/_export_test_run.ps1
 iaq-report/export-perset/*.backup-before-export.xlsm
 
+# Project List workbook holds client contact data; keep local / Gitea-only copies
+iaq-report/equipment/Project List.xlsm
+
 # Local temp scripts
 /_tmp_*.ps1
