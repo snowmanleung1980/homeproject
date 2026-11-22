@@ -16,10 +16,10 @@ Option Explicit
 ' Run UI_SetupAll once in IAQ system.xlsm to build all UI sheets.
 ' On ENV Equipment List.xlsm run ColleagueEquipment_Setup instead.
 '
-' Data flow (plan A):
-'   Save writes the SQLite database AND the source row in
-'   Equip_List / Suspended, so ENV_UpdateAllRecords stays
-'   consistent with UI edits.
+' Data flow:
+'   IAQ system.xlsm Save writes IAQ.db only (no Equip_List sheets).
+'   Colleague ENV Equipment List.xlsm keeps Equip_List / Suspended
+'   and syncs into IAQ.db via ENV_UpdateAllRecords / import button.
 '
 ' Public macros:
 '   UI_Setup, UI_SetupAll, ColleagueEquipment_Setup
@@ -86,7 +86,7 @@ Public Sub UI_Setup(Optional ByVal quiet As Boolean = False)
     DefineName "f_status_info", ws.Range("G3")
     ws.Range("G3").Value2 = "Ready. Run UI_Setup finished."
 
-    ws.Range("A5").Value2 = "Equipment fields. Save writes the database AND the matching row in Equip_List / Suspended."
+    ws.Range("A5").Value2 = "Equipment fields. Save writes IAQ.db only (no Equip_List sheets in this workbook)."
     ws.Range("A5").Font.Bold = True
 
     Set fields = FieldMappings()
@@ -134,7 +134,7 @@ Public Sub UI_Setup(Optional ByVal quiet As Boolean = False)
     btnRow = reqRow + 5
 
     MakeButton ws, ws.Cells(3, 7).Offset(1, 0), "Load equipment", "UI_LoadEquipment"
-    MakeButton ws, ws.Cells(btnRow, 1), "Save (DB + sheet)", "UI_SaveEquipment"
+    MakeButton ws, ws.Cells(btnRow, 1), "Save to IAQ DB", "UI_SaveEquipment"
     MakeButton ws, ws.Cells(btnRow, 3), "New equipment mode", "UI_NewEquipment"
     MakeButton ws, ws.Cells(btnRow, 5), "Suspend / Reactivate", "UI_ToggleSuspend"
     MakeButton ws, ws.Cells(btnRow, 7), "Clear form", "UI_ClearForm"
@@ -157,33 +157,34 @@ Public Sub UI_Setup(Optional ByVal quiet As Boolean = False)
     ws.Range("A1").Font.Size = 16
     ws.Range("A2").Value2 = "SQLite database: " & DatabasePath()
     ws.Range("A3").Value2 = "UI for Equipment / Project / RAW. Manual Excel lists seed this DB: ENV Equipment List.xlsm + Project List.xlsm"
+    ws.Range("A4").Value2 = "This workbook keeps UI sheets only. Equip_List / Suspended stay in ENV Equipment List.xlsm."
 
-    MakeButton ws, ws.Range("A5"), "Open equipment editor", "UI_OpenEditor"
-    MakeButton ws, ws.Range("C5"), "Add new equipment", "UI_NewEquipment"
-    MakeButton ws, ws.Range("A7"), "Calibration records", "UI_OpenCalibration"
-    MakeButton ws, ws.Range("C7"), "Calibration due list", "UI_ShowDueList"
-    MakeButton ws, ws.Range("A9"), "Project List home", "ProjectUI_OpenHome"
-    MakeButton ws, ws.Range("C9"), "RAW data home", "RawUI_OpenHome"
-    MakeButton ws, ws.Range("A11"), "Seed from ENV Equipment List.xlsm", "ENV_SyncFromManualWorkbook"
-    MakeButton ws, ws.Range("C11"), "Seed from Project List.xlsm", "Project_SyncFromManualWorkbook"
-    MakeButton ws, ws.Range("A13"), "Test SQLite connection", "ENV_TestSQLiteConnection"
+    MakeButton ws, ws.Range("A6"), "Open equipment editor", "UI_OpenEditor"
+    MakeButton ws, ws.Range("C6"), "Add new equipment", "UI_NewEquipment"
+    MakeButton ws, ws.Range("A8"), "Calibration records", "UI_OpenCalibration"
+    MakeButton ws, ws.Range("C8"), "Calibration due list", "UI_ShowDueList"
+    MakeButton ws, ws.Range("A10"), "Project List home", "ProjectUI_OpenHome"
+    MakeButton ws, ws.Range("C10"), "RAW data home", "RawUI_OpenHome"
+    MakeButton ws, ws.Range("A12"), "Seed from ENV Equipment List.xlsm", "ENV_SyncFromManualWorkbook"
+    MakeButton ws, ws.Range("C12"), "Seed from Project List.xlsm", "Project_SyncFromManualWorkbook"
+    MakeButton ws, ws.Range("A14"), "Test SQLite connection", "ENV_TestSQLiteConnection"
 
-    ws.Range("A16").Value2 = "Total equipment:"
-    ws.Range("A17").Value2 = "Active:"
-    ws.Range("A18").Value2 = "Suspended:"
-    ws.Range("A19").Value2 = "Overdue calibrations:"
-    ws.Range("A20").Value2 = "Projects (active):"
-    ws.Range("A21").Value2 = "RAW files registered:"
-    ws.Range("A22").Value2 = "Last refresh:"
-    ws.Range("A16:A22").Font.Bold = True
-    DefineName "s_total", ws.Range("B16")
-    DefineName "s_active", ws.Range("B17")
-    DefineName "s_suspended", ws.Range("B18")
-    DefineName "s_overdue", ws.Range("B19")
-    DefineName "s_projects", ws.Range("B20")
-    DefineName "s_raw_files", ws.Range("B21")
-    DefineName "s_refresh", ws.Range("B22")
-    MakeButton ws, ws.Range("C16"), "Refresh statistics", "UI_RefreshDashboard"
+    ws.Range("A17").Value2 = "Total equipment:"
+    ws.Range("A18").Value2 = "Active:"
+    ws.Range("A19").Value2 = "Suspended:"
+    ws.Range("A20").Value2 = "Overdue calibrations:"
+    ws.Range("A21").Value2 = "Projects (active):"
+    ws.Range("A22").Value2 = "RAW files registered:"
+    ws.Range("A23").Value2 = "Last refresh:"
+    ws.Range("A17:A23").Font.Bold = True
+    DefineName "s_total", ws.Range("B17")
+    DefineName "s_active", ws.Range("B18")
+    DefineName "s_suspended", ws.Range("B19")
+    DefineName "s_overdue", ws.Range("B20")
+    DefineName "s_projects", ws.Range("B21")
+    DefineName "s_raw_files", ws.Range("B22")
+    DefineName "s_refresh", ws.Range("B23")
+    MakeButton ws, ws.Range("C17"), "Refresh statistics", "UI_RefreshDashboard"
 
     ws.Columns("A").ColumnWidth = 34
     ws.Columns("B").ColumnWidth = 30
@@ -257,7 +258,7 @@ Public Sub UI_Setup(Optional ByVal quiet As Boolean = False)
     Application.EnableEvents = oldEvents
     Application.ScreenUpdating = oldScreen
 
-    If Not quiet Then MsgBox "Equipment UI sheets ready: Home, Editor, Calibration, Due_List." & vbCrLf & "For full hub also run ProjectUI_Setup + RawUI_Setup (or UI_SetupAll).", vbInformation, "UI Setup"
+    If Not quiet Then MsgBox "Equipment UI sheets ready: Home, Editor, Calibration, Due_List." & vbCrLf & "Legacy Equip_List sheets are not kept in this workbook." & vbCrLf & "For full hub also run ProjectUI_Setup + RawUI_Setup (or UI_SetupAll).", vbInformation, "UI Setup"
 
 End Sub
 
@@ -267,7 +268,7 @@ Public Sub UI_SetupAll(Optional ByVal quiet As Boolean = False)
     ProjectUI_Setup True
     RawUI_Setup True
 
-    If Not quiet Then MsgBox "IAQ system UI ready." & vbCrLf & vbCrLf & "Workbook: IAQ system.xlsm" & vbCrLf & DatabasePath(), vbInformation, "IAQ system"
+    If Not quiet Then MsgBox "IAQ system UI ready." & vbCrLf & vbCrLf & "Workbook: IAQ system.xlsm" & vbCrLf & "Legacy list sheets removed; manual lists stay in ENV Equipment List.xlsm." & vbCrLf & DatabasePath(), vbInformation, "IAQ system"
 
 End Sub
 
@@ -291,12 +292,12 @@ Public Sub ColleagueEquipment_Setup(Optional ByVal quiet As Boolean = False)
     ws.Range("A1").Font.Size = 16
     ws.Range("A2").Value2 = "Manual Excel list. Cover/seed into: " & DatabasePath()
     ws.Range("A3").Value2 = "Snowman UI workbook is IAQ system.xlsm (separate file)."
-    ws.Range("A5").Value2 = "Edit Equip_List / Suspended as usual, then Sync to IAQ DB."
+    ws.Range("A5").Value2 = "Edit Equip_List / Suspended as usual, then sync into IAQ DB."
     ws.Range("A5").Font.Bold = True
 
     MakeButton ws, ws.Range("A7"), "Sync Equip_List/Suspended to IAQ DB", "ENV_UpdateAllRecords"
     MakeButton ws, ws.Range("C7"), "Test SQLite connection", "ENV_TestSQLiteConnection"
-    MakeButton ws, ws.Range("A9"), "Create / refresh DB schema", "ENV_CreateDatabase"
+    MakeButton ws, ws.Range("A9"), "Create / update database schema", "ENV_CreateDatabase"
 
     ws.Columns("A").ColumnWidth = 42
     ws.Columns("C").ColumnWidth = 30
@@ -304,7 +305,7 @@ Public Sub ColleagueEquipment_Setup(Optional ByVal quiet As Boolean = False)
     Application.EnableEvents = oldEvents
     Application.ScreenUpdating = oldScreen
 
-    If Not quiet Then MsgBox "Colleague equipment Home ready." & vbCrLf & "Use Sync after manual Excel edits.", vbInformation, "Colleague Equipment Setup"
+    If Not quiet Then MsgBox "Colleague equipment Home ready." & vbCrLf & "After Excel edits, press Sync.", vbInformation, "Colleague Equipment Setup"
 
 End Sub
 
@@ -452,7 +453,7 @@ Public Sub UI_NewEquipment(Optional ByVal quiet As Boolean = False)
     FRange("f_equipment_no").Select
     SetStatus "f_status_info", "NEW mode: enter a new Equipment No. (EM-EQ-...) and the fields, then press Save."
 
-    If Not quiet Then MsgBox "New equipment mode." & vbCrLf & vbCrLf & "Enter a new Equipment No. (EM-EQ-...) and fill in the fields, then press Save." & vbCrLf & "The record is added to the database and appended to Equip_List (or Suspended).", vbInformation, "New Equipment"
+    If Not quiet Then MsgBox "New equipment mode." & vbCrLf & vbCrLf & "Enter a new Equipment No. (EM-EQ-...) and fill in the fields, then press Save." & vbCrLf & "The record is written to IAQ.db only.", vbInformation, "New Equipment"
 
 End Sub
 
@@ -548,7 +549,7 @@ Failed:
 End Sub
 
 '==========================================================
-' Save: database upsert + source sheet row write-back
+' Save: IAQ.db upsert only (no Equip_List write-back)
 '==========================================================
 
 Public Sub UI_SaveEquipment(Optional ByVal quiet As Boolean = False)
@@ -568,10 +569,6 @@ Public Sub UI_SaveEquipment(Optional ByVal quiet As Boolean = False)
     Dim v2 As Variant
     Dim v3 As Variant
     Dim nm As String
-    Dim ws As Worksheet
-    Dim rowNumber As Long
-    Dim located As Boolean
-    Dim targetWs As Worksheet
     Dim inTransaction As Boolean
     Dim message As String
 
@@ -581,26 +578,6 @@ Public Sub UI_SaveEquipment(Optional ByVal quiet As Boolean = False)
 
     status = UCase$(FormText("f_record_status"))
     If status <> "SUSPENDED" Then status = "ACTIVE"
-
-    'Locate the sheet row first. New equipment is appended before
-    'the database write so source_sheet/source_row are correct.
-
-    located = LocateEquipment(key, ws, rowNumber)
-
-    If Not located Then
-
-        If status = "SUSPENDED" Then
-            Set targetWs = ThisWorkbook.Worksheets(SH_SUSP)
-        Else
-            Set targetWs = ThisWorkbook.Worksheets(SH_ACTIVE)
-        End If
-
-        AppendRowToSheet targetWs, key
-        located = LocateEquipment(key, ws, rowNumber)
-
-        If Not located Then Fail "Could not append " & key & " to " & targetWs.Name
-
-    End If
 
     BackupDatabase
 
@@ -631,8 +608,8 @@ Public Sub UI_SaveEquipment(Optional ByVal quiet As Boolean = False)
     names = names & ",record_status,source_sheet,source_row"
     placeholders = placeholders & ",?,?,?"
     values(count) = status
-    values(count + 1) = ws.Name
-    values(count + 2) = rowNumber
+    values(count + 1) = "UI"
+    values(count + 2) = 0
 
     ReDim Preserve values(0 To count + 2)
 
@@ -666,10 +643,8 @@ Public Sub UI_SaveEquipment(Optional ByVal quiet As Boolean = False)
 
     CloseDB
 
-    WriteBackFormToRow ws, rowNumber
-
-    SetStatus "f_status_info", "Saved " & key & " (" & status & ") to the database and " & ws.Name & " row " & rowNumber
-    If Not quiet Then MsgBox "Saved " & key & " (" & status & ")." & vbCrLf & vbCrLf & "Database updated." & vbCrLf & ws.Name & " row " & rowNumber & " updated.", vbInformation, "Save"
+    SetStatus "f_status_info", "Saved " & key & " (" & status & ") to IAQ.db"
+    If Not quiet Then MsgBox "Saved " & key & " (" & status & ")." & vbCrLf & vbCrLf & "IAQ.db updated.", vbInformation, "Save"
     Exit Sub
 
 Failed:
@@ -876,28 +851,15 @@ Private Sub BackupDatabase()
 End Sub
 
 '==========================================================
-' Suspend / reactivate: switch record_status and move the
-' row between Equip_List and Suspended
+' Suspend / reactivate: flip record_status in IAQ.db only
 '==========================================================
 
 Public Sub UI_ToggleSuspend(Optional ByVal quiet As Boolean = False)
 
     Dim key As String
     Dim newStatus As String
-    Dim srcWs As Worksheet
-    Dim tgtWs As Worksheet
-    Dim srcRow As Long
-    Dim tgtRow As Long
-    Dim srcHeaderRow As Long
-    Dim tgtHeaderRow As Long
-    Dim srcHeaders As Object
-    Dim tgtHeaders As Object
-    Dim srcLastColumn As Long
-    Dim tgtKeyColumn As Long
-    Dim c As Long
-    Dim headerKey As String
-    Dim wsCheck As Worksheet
-    Dim rowCheck As Long
+    Dim currentStatus As String
+    Dim rows As Collection
     Dim inTransaction As Boolean
     Dim message As String
 
@@ -905,64 +867,37 @@ Public Sub UI_ToggleSuspend(Optional ByVal quiet As Boolean = False)
 
     key = FormKey("f_equipment_no")
 
-    If Not LocateEquipment(key, srcWs, srcRow) Then Fail key & " was not found in " & SH_ACTIVE & " or " & SH_SUSP & ". Save it first."
-
-    If srcWs.Name = SH_ACTIVE Then
-        newStatus = "SUSPENDED"
-        Set tgtWs = ThisWorkbook.Worksheets(SH_SUSP)
-    Else
-        newStatus = "ACTIVE"
-        Set tgtWs = ThisWorkbook.Worksheets(SH_ACTIVE)
-    End If
-
     BackupDatabase
 
     OpenDB DatabasePath()
 
+    Set rows = QueryRows("SELECT record_status FROM equipment WHERE equipment_no=?;", Array(key))
+    If rows.Count < 2 Then
+        CloseDB
+        Fail key & " was not found in the database. Save it first."
+    End If
+
+    currentStatus = UCase$(Trim$(CStr(rows(2)(0))))
+    If currentStatus = "SUSPENDED" Then
+        newStatus = "ACTIVE"
+    Else
+        newStatus = "SUSPENDED"
+    End If
+
     RunSQL "BEGIN IMMEDIATE;"
     inTransaction = True
 
-    RunSQL "UPDATE equipment SET record_status=?, updated_at=CURRENT_TIMESTAMP WHERE equipment_no=?;", Array(newStatus, key)
+    RunSQL "UPDATE equipment SET record_status=?, source_sheet=?, source_row=?, updated_at=CURRENT_TIMESTAMP WHERE equipment_no=?;", Array(newStatus, "UI", 0, key)
 
     RunSQL "COMMIT;"
     inTransaction = False
-
-    'Move the sheet row, matching columns by header name.
-
-    srcHeaderRow = FindHeaderRow(srcWs)
-    tgtHeaderRow = FindHeaderRow(tgtWs)
-
-    If srcHeaderRow > 0 And tgtHeaderRow > 0 Then
-
-        Set srcHeaders = HeaderMap(srcWs, srcHeaderRow)
-        Set tgtHeaders = HeaderMap(tgtWs, tgtHeaderRow)
-
-        tgtKeyColumn = FindColumn(tgtHeaders, "Equipment No.|Equipment Number")
-        tgtRow = tgtWs.Cells(tgtWs.Rows.Count, tgtKeyColumn).End(xlUp).Row + 1
-        srcLastColumn = srcWs.Cells(srcHeaderRow, srcWs.Columns.Count).End(xlToLeft).Column
-
-        For c = 1 To srcLastColumn
-
-            headerKey = NormalizeHeader(srcWs.Cells(srcHeaderRow, c).Value2)
-
-            If Len(headerKey) > 0 Then
-                If tgtHeaders.Exists(headerKey) Then tgtWs.Cells(tgtRow, CLng(tgtHeaders(headerKey))).Value2 = srcWs.Cells(srcRow, c).Value2
-            End If
-
-        Next c
-
-        srcWs.Rows(srcRow).Delete
-
-    End If
-
-    If LocateEquipment(key, wsCheck, rowCheck) Then RunSQL "UPDATE equipment SET source_sheet=?, source_row=? WHERE equipment_no=?;", Array(wsCheck.Name, rowCheck, key)
 
     CloseDB
 
     FRange("f_record_status").Value2 = newStatus
 
-    SetStatus "f_status_info", key & " is now " & newStatus & " (row moved to " & tgtWs.Name & ")"
-    If Not quiet Then MsgBox key & " is now " & newStatus & "." & vbCrLf & "The row moved from " & srcWs.Name & " to " & tgtWs.Name & ".", vbInformation, "Suspend / Reactivate"
+    SetStatus "f_status_info", key & " is now " & newStatus
+    If Not quiet Then MsgBox key & " is now " & newStatus & ".", vbInformation, "Suspend / Reactivate"
     Exit Sub
 
 Failed:
@@ -1102,8 +1037,6 @@ Public Sub UI_AddCalibration(Optional ByVal quiet As Boolean = False)
     inTransaction = False
 
     CloseDB
-
-    If updateFlag Then WriteBackCalDates key, isFull, calDate, nextDue
 
     FRange("c_date").ClearContents
     FRange("c_next_due").ClearContents
@@ -1311,18 +1244,14 @@ End Function
 ' Self test
 '
 ' Creates EM-EQ-TEST01, exercises save / edit / suspend /
-' reactivate / calibration, verifies every step, then
-' removes the test record from the database and the sheets.
+' reactivate / calibration against IAQ.db only, then removes
+' the test record from the database.
 '==========================================================
 
 Public Sub UI_SelfTest(Optional ByVal quiet As Boolean = False)
 
     Dim key As String
-    Dim ws As Worksheet
-    Dim r As Long
     Dim rows As Collection
-    Dim headers As Object
-    Dim col As Long
     Dim report As String
 
     On Error GoTo Failed
@@ -1347,29 +1276,19 @@ Public Sub UI_SelfTest(Optional ByVal quiet As Boolean = False)
     UI_SaveEquipment True
 
     OpenDB DatabasePath()
-    Set rows = QueryRows("SELECT equipment_description,record_status FROM equipment WHERE equipment_no=?;", Array(key))
+    Set rows = QueryRows("SELECT equipment_description,record_status,remark FROM equipment WHERE equipment_no=?;", Array(key))
     Check (rows.Count = 2), "STEP1 equipment was not inserted"
     Check (CStr(rows(2)(0)) = "Self test instrument"), "STEP1 description mismatch"
     Check (CStr(rows(2)(1)) = "ACTIVE"), "STEP1 status mismatch"
+    Check (CStr(rows(2)(2)) = "created by UI_SelfTest"), "STEP1 remark mismatch"
     Set rows = QueryRows("SELECT calibration_requirement FROM calibration_requirement WHERE equipment_no=? AND requirement_sequence=1;", Array(key))
     Check (rows.Count = 2), "STEP1 requirement was not inserted"
     CloseDB
-
-    Check LocateEquipment(key, ws, r), "STEP1 row was not appended to a sheet"
-    Check (ws.Name = SH_ACTIVE), "STEP1 row should be in " & SH_ACTIVE
-    Set headers = HeaderMap(ws, FindHeaderRow(ws))
-    col = FindColumn(headers, "Remark|Remarks")
-    Check (col > 0), "STEP1 remark column not found in sheet"
-    Check (CStr(ws.Cells(r, col).Value2) = "created by UI_SelfTest"), "STEP1 sheet write-back mismatch"
 
     '2. Edit round trip.
 
     FRange("f_remark").Value2 = "edited by UI_SelfTest"
     UI_SaveEquipment True
-
-    Set headers = HeaderMap(ws, FindHeaderRow(ws))
-    col = FindColumn(headers, "Remark|Remarks")
-    Check (CStr(ws.Cells(r, col).Value2) = "edited by UI_SelfTest"), "STEP2 sheet row was not updated"
 
     OpenDB DatabasePath()
     Set rows = QueryRows("SELECT remark FROM equipment WHERE equipment_no=?;", Array(key))
@@ -1383,16 +1302,12 @@ Public Sub UI_SelfTest(Optional ByVal quiet As Boolean = False)
     Set rows = QueryRows("SELECT record_status FROM equipment WHERE equipment_no=?;", Array(key))
     Check (CStr(rows(2)(0)) = "SUSPENDED"), "STEP3 status should be SUSPENDED"
     CloseDB
-    Check LocateEquipment(key, ws, r), "STEP3 row not found after suspend"
-    Check (ws.Name = SH_SUSP), "STEP3 row should move to " & SH_SUSP
 
     UI_ToggleSuspend True
     OpenDB DatabasePath()
     Set rows = QueryRows("SELECT record_status FROM equipment WHERE equipment_no=?;", Array(key))
     Check (CStr(rows(2)(0)) = "ACTIVE"), "STEP3 status should be ACTIVE again"
     CloseDB
-    Check LocateEquipment(key, ws, r), "STEP3 row not found after reactivate"
-    Check (ws.Name = SH_ACTIVE), "STEP3 row should move back to " & SH_ACTIVE
 
     '4. Calibration record with date auto-calculation.
 
@@ -1412,7 +1327,7 @@ Public Sub UI_SelfTest(Optional ByVal quiet As Boolean = False)
     Check (CStr(rows(2)(1)) = "2027-01-15"), "STEP4 next due date mismatch: " & CStr(rows(2)(1))
     CloseDB
 
-    '5. Cleanup: remove the test record everywhere.
+    '5. Cleanup: remove the test record from the database.
 
     OpenDB DatabasePath()
     RunSQL "BEGIN IMMEDIATE;"
@@ -1423,12 +1338,10 @@ Public Sub UI_SelfTest(Optional ByVal quiet As Boolean = False)
     RunSQL "COMMIT;"
     CloseDB
 
-    If LocateEquipment(key, ws, r) Then ws.Rows(r).Delete
-
     UI_ClearForm True
     FRange("c_equipment_no").ClearContents
 
-    report = "UI_SelfTest PASSED. All 5 steps verified and the test record was removed."
+    report = "UI_SelfTest PASSED. DB-only steps verified; test record removed."
     SetStatus "f_status_info", report
     If Not quiet Then MsgBox report, vbInformation, "Self Test"
     Exit Sub
