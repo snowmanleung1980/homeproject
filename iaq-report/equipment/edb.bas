@@ -16,6 +16,7 @@ Option Explicit
 '   ENV_TestSQLiteConnection
 '   ENV_CreateDatabase
 '   ENV_UpdateAllRecords
+'   ENV_SyncFromManualWorkbook
 '   ENV_QueryEquipment
 '
 ' No ODBC, no ADO, no StdCall wrapper required by this module.
@@ -156,8 +157,8 @@ Public Sub ENV_UpdateAllRecords()
 
     CreateSchema
 
-    SyncSheet "Equip_List", "ACTIVE", mappings, seen, processed, skipped
-    SyncSheet "Suspended", "SUSPENDED", mappings, seen, processed, skipped
+    SyncSheet ThisWorkbook, "Equip_List", "ACTIVE", mappings, seen, processed, skipped
+    SyncSheet ThisWorkbook, "Suspended", "SUSPENDED", mappings, seen, processed, skipped
 
     mContext = "Writing import log"
 
@@ -187,6 +188,98 @@ Failed:
     On Error GoTo 0
 
     MsgBox "Update failed. The transaction was not committed." & vbCrLf & vbCrLf & message, vbCritical, "SQLite Update Failed"
+
+End Sub
+
+Public Sub ENV_SyncFromManualWorkbook(Optional ByVal quiet As Boolean = False)
+
+    Dim path As String
+    Dim wb As Workbook
+    Dim dialog As FileDialog
+    Dim mappings As Collection
+    Dim seen As Object
+    Dim processed As Long
+    Dim skipped As Long
+    Dim inTransaction As Boolean
+    Dim message As String
+    Dim backupFolder As String
+    Dim backupPath As String
+    Dim oldEvents As Boolean
+    Dim oldScreen As Boolean
+    Dim oldStatus As Variant
+
+    oldEvents = Application.EnableEvents
+    oldScreen = Application.ScreenUpdating
+    oldStatus = Application.StatusBar
+
+    On Error GoTo Failed
+
+    path = ThisWorkbook.Path & Application.PathSeparator & "ENV Equipment List.xlsm"
+    If Len(Dir$(path)) = 0 Then
+        Set dialog = Application.FileDialog(msoFileDialogFilePicker)
+        dialog.AllowMultiSelect = False
+        dialog.Title = "Select colleague ENV Equipment List.xlsm"
+        dialog.Filters.Clear
+        dialog.Filters.Add "Excel macro workbook", "*.xlsm"
+        If dialog.Show <> -1 Then Exit Sub
+        path = CStr(dialog.SelectedItems(1))
+    End If
+
+    If MsgBox("Seed/overlay equipment from manual Excel into IAQ.db?" & vbCrLf & vbCrLf & path & vbCrLf & vbCrLf & "Existing equipment records will be updated." & vbCrLf & "Blank mapped cells will clear database values." & vbCrLf & "Equipment absent from Excel will NOT be deleted.", vbYesNo + vbQuestion, "Equipment Sync") <> vbYes Then Exit Sub
+
+    backupFolder = ThisWorkbook.Path & Application.PathSeparator & "backup"
+    If Len(Dir$(backupFolder, vbDirectory)) = 0 Then MkDir backupFolder
+    backupPath = backupFolder & Application.PathSeparator & "IAQ_" & Format$(Now, "yyyymmdd_hhnnss") & ".db"
+    If Len(Dir$(DatabasePath())) > 0 Then FileCopy DatabasePath(), backupPath
+
+    Application.EnableEvents = False
+    Application.ScreenUpdating = False
+
+    Set mappings = FieldMappings()
+    Set seen = CreateObject("Scripting.Dictionary")
+    seen.CompareMode = vbTextCompare
+
+    Set wb = Application.Workbooks.Open(path, ReadOnly:=True, UpdateLinks:=0)
+    RequireSheetInWorkbook wb, "Equip_List"
+    RequireSheetInWorkbook wb, "Suspended"
+
+    OpenDB DatabasePath()
+    RunSQL "BEGIN IMMEDIATE;"
+    inTransaction = True
+
+    CreateSchema
+
+    SyncSheet wb, "Equip_List", "ACTIVE", mappings, seen, processed, skipped
+    SyncSheet wb, "Suspended", "SUSPENDED", mappings, seen, processed, skipped
+
+    RunSQL "INSERT INTO import_log(workbook_name,database_path,records_processed,records_failed,imported_by,result,import_completed_at) VALUES (?,?,?,?,?,'Completed',datetime('now'));", Array(wb.Name, DatabasePath(), processed, 0, Environ$("Username"))
+
+    RunSQL "COMMIT;"
+    inTransaction = False
+
+    wb.Close False
+    Set wb = Nothing
+    CloseDB
+
+    Application.EnableEvents = oldEvents
+    Application.ScreenUpdating = oldScreen
+    Application.StatusBar = oldStatus
+
+    message = "Equipment sync completed." & vbCrLf & "Records processed: " & processed & vbCrLf & "Rows skipped: " & skipped & vbCrLf & "Backup: " & backupPath
+    If Not quiet Then MsgBox message, vbInformation, "Equipment Sync"
+    Exit Sub
+
+Failed:
+    message = "Context: " & mContext & vbCrLf & vbCrLf & Err.Description
+    On Error Resume Next
+    If inTransaction Then RunSQL "ROLLBACK;"
+    If Not wb Is Nothing Then wb.Close False
+    CloseDB
+    Application.EnableEvents = oldEvents
+    Application.ScreenUpdating = oldScreen
+    Application.StatusBar = oldStatus
+    On Error GoTo 0
+    If Not quiet Then MsgBox "Equipment sync failed." & vbCrLf & vbCrLf & message, vbCritical, "Equipment Sync Failed"
 
 End Sub
 
@@ -638,7 +731,7 @@ End Sub
 ' Worksheet synchronization
 '==========================================================
 
-Private Sub SyncSheet(ByVal sheetName As String, ByVal status As String, ByVal fields As Collection, ByVal seen As Object, ByRef processed As Long, ByRef skipped As Long)
+Private Sub SyncSheet(ByVal sourceBook As Workbook, ByVal sheetName As String, ByVal status As String, ByVal fields As Collection, ByVal seen As Object, ByRef processed As Long, ByRef skipped As Long)
 
     Dim ws As Worksheet
     Dim headers As Object
@@ -650,7 +743,7 @@ Private Sub SyncSheet(ByVal sheetName As String, ByVal status As String, ByVal f
     Dim key As String
     Dim rawKey As Variant
 
-    Set ws = ThisWorkbook.Worksheets(sheetName)
+    Set ws = sourceBook.Worksheets(sheetName)
 
     mContext = sheetName & ": finding headers"
 
@@ -837,13 +930,19 @@ End Sub
 
 Private Sub RequireSheet(ByVal sheetName As String)
 
+    RequireSheetInWorkbook ThisWorkbook, sheetName
+
+End Sub
+
+Private Sub RequireSheetInWorkbook(ByVal sourceBook As Workbook, ByVal sheetName As String)
+
     Dim ws As Worksheet
 
     On Error Resume Next
-    Set ws = ThisWorkbook.Worksheets(sheetName)
+    Set ws = sourceBook.Worksheets(sheetName)
     On Error GoTo 0
 
-    If ws Is Nothing Then Fail "Required worksheet not found: " & sheetName
+    If ws Is Nothing Then Fail "Required worksheet not found: " & sheetName & " in " & sourceBook.Name
 
 End Sub
 

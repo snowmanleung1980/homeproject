@@ -22,15 +22,12 @@
 
 ## 由人手 Excel 覆蓋／種入 DB
 
-**儀器**
-1. 同事改 `ENV Equipment List.xlsm` 嘅 `Equip_List` / `Suspended`
-2. 喺該簿 Home 按 **Sync Equip_List/Suspended to IAQ DB**  
-   （`IAQ system.xlsm` 入面嘅 Sync 只 sync **本簿** sheets，唔係同事人手表）
-
-**專案**
-1. 同事改 `Project List.xlsm` 年分 sheets
-2. 喺 `IAQ system.xlsm` → Project home → **Seed/overlay from Project List.xlsm**  
-   或跑：`python equipment\seed_projects_from_project_list.py`
+**儀器 / 專案（同一做法）**
+1. 同事改人手簿：`ENV Equipment List.xlsm` 或 `Project List.xlsm`
+2. 打開 `IAQ system.xlsm` → Home：
+   - **Seed from ENV Equipment List.xlsm**
+   - **Seed from Project List.xlsm**
+3. 專案亦可：`python equipment\seed_projects_from_project_list.py`
 
 政策：upsert by key；Excel 冇嘅列 **唔會** 從 DB 刪除。Sync 前會 backup `IAQ.db`。
 

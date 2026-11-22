@@ -164,8 +164,8 @@ Public Sub UI_Setup(Optional ByVal quiet As Boolean = False)
     MakeButton ws, ws.Range("C7"), "Calibration due list", "UI_ShowDueList"
     MakeButton ws, ws.Range("A9"), "Project List home", "ProjectUI_OpenHome"
     MakeButton ws, ws.Range("C9"), "RAW data home", "RawUI_OpenHome"
-    MakeButton ws, ws.Range("A11"), "Seed from Project List.xlsm", "Project_SyncFromManualWorkbook"
-    MakeButton ws, ws.Range("C11"), "Sync this workbook Equip_List to DB", "ENV_UpdateAllRecords"
+    MakeButton ws, ws.Range("A11"), "Seed from ENV Equipment List.xlsm", "ENV_SyncFromManualWorkbook"
+    MakeButton ws, ws.Range("C11"), "Seed from Project List.xlsm", "Project_SyncFromManualWorkbook"
     MakeButton ws, ws.Range("A13"), "Test SQLite connection", "ENV_TestSQLiteConnection"
 
     ws.Range("A16").Value2 = "Total equipment:"
