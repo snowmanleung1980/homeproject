@@ -6,13 +6,15 @@ Option Explicit
 ' Windows x64 + Excel VBA7 64-bit ONLY
 '
 ' Requires module: edb.bas (database engine -> IAQ.db)
-' Optional modules: pdb_ui.bas (Project List), rdb_ui.bas (RAW)
+' Host workbook (Snowman UI): IAQ system.xlsm
+' Also needs pdb.bas / pdb_ui.bas / rdb.bas / rdb_ui.bas in that workbook.
+' Colleague manual lists (dual-track seed):
+'   ENV Equipment List.xlsm
+'   Project List.xlsm
 ' Requires file:   sqlite3.dll beside this workbook
 '
-' Run UI_Setup once to build the Home, Editor, Calibration
-' and Due_List sheets. Then use the buttons on each sheet.
-' After importing pdb_ui / rdb_ui, also run ProjectUI_Setup
-' and RawUI_Setup (or UI_SetupAll).
+' Run UI_SetupAll once in IAQ system.xlsm to build all UI sheets.
+' On ENV Equipment List.xlsm run ColleagueEquipment_Setup instead.
 '
 ' Data flow (plan A):
 '   Save writes the SQLite database AND the source row in
@@ -20,7 +22,8 @@ Option Explicit
 '   consistent with UI edits.
 '
 ' Public macros:
-'   UI_Setup, UI_SetupAll, UI_LoadEquipment, UI_SaveEquipment
+'   UI_Setup, UI_SetupAll, ColleagueEquipment_Setup
+'   UI_LoadEquipment, UI_SaveEquipment
 '   UI_NewEquipment, UI_ToggleSuspend, UI_ClearForm
 '   UI_OpenEditor, UI_OpenCalibration
 '   UI_LoadCalibration, UI_AddCalibration
@@ -149,41 +152,42 @@ Public Sub UI_Setup(Optional ByVal quiet As Boolean = False)
     ws.Cells.Clear
     DeleteSheetButtons ws
 
-    ws.Range("A1").Value2 = "IAQ Database"
+    ws.Range("A1").Value2 = "IAQ system"
     ws.Range("A1").Font.Bold = True
     ws.Range("A1").Font.Size = 16
     ws.Range("A2").Value2 = "SQLite database: " & DatabasePath()
-    ws.Range("A3").Value2 = "三路入口：Equipment / Project List / RAW data management"
+    ws.Range("A3").Value2 = "UI for Equipment / Project / RAW. Manual Excel lists seed this DB: ENV Equipment List.xlsm + Project List.xlsm"
 
     MakeButton ws, ws.Range("A5"), "Open equipment editor", "UI_OpenEditor"
     MakeButton ws, ws.Range("C5"), "Add new equipment", "UI_NewEquipment"
     MakeButton ws, ws.Range("A7"), "Calibration records", "UI_OpenCalibration"
     MakeButton ws, ws.Range("C7"), "Calibration due list", "UI_ShowDueList"
-    MakeButton ws, ws.Range("A9"), "Sync equipment sheets to DB", "ENV_UpdateAllRecords"
-    MakeButton ws, ws.Range("C9"), "Test SQLite connection", "ENV_TestSQLiteConnection"
-    MakeButton ws, ws.Range("A11"), "Project List home", "ProjectUI_OpenHome"
-    MakeButton ws, ws.Range("C11"), "RAW data home", "RawUI_OpenHome"
+    MakeButton ws, ws.Range("A9"), "Project List home", "ProjectUI_OpenHome"
+    MakeButton ws, ws.Range("C9"), "RAW data home", "RawUI_OpenHome"
+    MakeButton ws, ws.Range("A11"), "Seed from Project List.xlsm", "Project_SyncFromManualWorkbook"
+    MakeButton ws, ws.Range("C11"), "Sync this workbook Equip_List to DB", "ENV_UpdateAllRecords"
+    MakeButton ws, ws.Range("A13"), "Test SQLite connection", "ENV_TestSQLiteConnection"
 
-    ws.Range("A14").Value2 = "Total equipment:"
-    ws.Range("A15").Value2 = "Active:"
-    ws.Range("A16").Value2 = "Suspended:"
-    ws.Range("A17").Value2 = "Overdue calibrations:"
-    ws.Range("A18").Value2 = "Projects (active):"
-    ws.Range("A19").Value2 = "RAW files registered:"
-    ws.Range("A20").Value2 = "Last refresh:"
-    ws.Range("A14:A20").Font.Bold = True
-    DefineName "s_total", ws.Range("B14")
-    DefineName "s_active", ws.Range("B15")
-    DefineName "s_suspended", ws.Range("B16")
-    DefineName "s_overdue", ws.Range("B17")
-    DefineName "s_projects", ws.Range("B18")
-    DefineName "s_raw_files", ws.Range("B19")
-    DefineName "s_refresh", ws.Range("B20")
-    MakeButton ws, ws.Range("C14"), "Refresh statistics", "UI_RefreshDashboard"
+    ws.Range("A16").Value2 = "Total equipment:"
+    ws.Range("A17").Value2 = "Active:"
+    ws.Range("A18").Value2 = "Suspended:"
+    ws.Range("A19").Value2 = "Overdue calibrations:"
+    ws.Range("A20").Value2 = "Projects (active):"
+    ws.Range("A21").Value2 = "RAW files registered:"
+    ws.Range("A22").Value2 = "Last refresh:"
+    ws.Range("A16:A22").Font.Bold = True
+    DefineName "s_total", ws.Range("B16")
+    DefineName "s_active", ws.Range("B17")
+    DefineName "s_suspended", ws.Range("B18")
+    DefineName "s_overdue", ws.Range("B19")
+    DefineName "s_projects", ws.Range("B20")
+    DefineName "s_raw_files", ws.Range("B21")
+    DefineName "s_refresh", ws.Range("B22")
+    MakeButton ws, ws.Range("C16"), "Refresh statistics", "UI_RefreshDashboard"
 
-    ws.Columns("A").ColumnWidth = 26
+    ws.Columns("A").ColumnWidth = 34
     ws.Columns("B").ColumnWidth = 30
-    ws.Columns("C").ColumnWidth = 30
+    ws.Columns("C").ColumnWidth = 34
 
     '---------------- Calibration sheet ----------------
 
@@ -253,7 +257,7 @@ Public Sub UI_Setup(Optional ByVal quiet As Boolean = False)
     Application.EnableEvents = oldEvents
     Application.ScreenUpdating = oldScreen
 
-    If Not quiet Then MsgBox "Equipment UI setup complete." & vbCrLf & vbCrLf & "Sheets ready: Home, Editor, Calibration, Due_List." & vbCrLf & "Also run ProjectUI_Setup and RawUI_Setup (or UI_SetupAll).", vbInformation, "UI Setup"
+    If Not quiet Then MsgBox "Equipment UI sheets ready: Home, Editor, Calibration, Due_List." & vbCrLf & "For full hub also run ProjectUI_Setup + RawUI_Setup (or UI_SetupAll).", vbInformation, "UI Setup"
 
 End Sub
 
@@ -263,7 +267,44 @@ Public Sub UI_SetupAll(Optional ByVal quiet As Boolean = False)
     ProjectUI_Setup True
     RawUI_Setup True
 
-    If Not quiet Then MsgBox "IAQ UI setup complete." & vbCrLf & vbCrLf & "Equipment + Project List + RAW sheets are ready." & vbCrLf & DatabasePath(), vbInformation, "IAQ UI Setup"
+    If Not quiet Then MsgBox "IAQ system UI ready." & vbCrLf & vbCrLf & "Workbook: IAQ system.xlsm" & vbCrLf & DatabasePath(), vbInformation, "IAQ system"
+
+End Sub
+
+Public Sub ColleagueEquipment_Setup(Optional ByVal quiet As Boolean = False)
+
+    Dim ws As Worksheet
+    Dim oldEvents As Boolean
+    Dim oldScreen As Boolean
+
+    oldEvents = Application.EnableEvents
+    oldScreen = Application.ScreenUpdating
+    Application.EnableEvents = False
+    Application.ScreenUpdating = False
+
+    Set ws = GetSheet(SH_HOME)
+    ws.Cells.Clear
+    DeleteSheetButtons ws
+
+    ws.Range("A1").Value2 = "ENV Equipment List (colleague manual)"
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A1").Font.Size = 16
+    ws.Range("A2").Value2 = "Manual Excel list. Cover/seed into: " & DatabasePath()
+    ws.Range("A3").Value2 = "Snowman UI workbook is IAQ system.xlsm (separate file)."
+    ws.Range("A5").Value2 = "Edit Equip_List / Suspended as usual, then Sync to IAQ DB."
+    ws.Range("A5").Font.Bold = True
+
+    MakeButton ws, ws.Range("A7"), "Sync Equip_List/Suspended to IAQ DB", "ENV_UpdateAllRecords"
+    MakeButton ws, ws.Range("C7"), "Test SQLite connection", "ENV_TestSQLiteConnection"
+    MakeButton ws, ws.Range("A9"), "Create / refresh DB schema", "ENV_CreateDatabase"
+
+    ws.Columns("A").ColumnWidth = 42
+    ws.Columns("C").ColumnWidth = 30
+
+    Application.EnableEvents = oldEvents
+    Application.ScreenUpdating = oldScreen
+
+    If Not quiet Then MsgBox "Colleague equipment Home ready." & vbCrLf & "Use Sync after manual Excel edits.", vbInformation, "Colleague Equipment Setup"
 
 End Sub
 

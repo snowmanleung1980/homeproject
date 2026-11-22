@@ -97,16 +97,16 @@ Public Sub RawUI_Setup(Optional ByVal quiet As Boolean = False)
     ws.Cells.Clear
     RDeleteButtons ws
 
-    ws.Range("A1").Value2 = "IAQ RAW Data Management"
+    ws.Range("A1").Value2 = "IAQ RAW"
     ws.Range("A1").Font.Bold = True
     ws.Range("A1").Font.Size = 16
     ws.Range("A2").Value2 = "SQLite database: " & DatabasePath()
-    ws.Range("A3").Value2 = "Select downloaded instrument files, register to IAQ DB, then modify / delete / search."
+    ws.Range("A3").Value2 = "Part of IAQ system.xlsm. Select downloaded instrument files → IAQ DB registry."
 
     RMakeButton ws, ws.Range("A5"), "Import file(s)...", "RawUI_ImportFiles"
     RMakeButton ws, ws.Range("C5"), "Open RAW editor", "RawUI_OpenEditor"
     RMakeButton ws, ws.Range("A7"), "Search RAW files", "RawUI_OpenSearch"
-    RMakeButton ws, ws.Range("C7"), "Refresh IAQ Home stats", "UI_RefreshDashboard"
+    RMakeButton ws, ws.Range("C7"), "Refresh statistics", "RawUI_RefreshHome"
 
     ws.Range("A10").Value2 = "Registered files:"
     ws.Range("A11").Value2 = "Parsed:"

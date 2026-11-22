@@ -128,3 +128,260 @@ Public Sub EnsureProjectSchema()
     Exit Sub
 
 End Sub
+
+Public Sub Project_SyncFromManualWorkbook(Optional ByVal quiet As Boolean = False)
+
+    Dim path As String
+    Dim wb As Workbook
+    Dim ws As Worksheet
+    Dim dialog As FileDialog
+    Dim processed As Long
+    Dim skipped As Long
+    Dim sheetCount As Long
+    Dim inTransaction As Boolean
+    Dim message As String
+    Dim backupFolder As String
+    Dim backupPath As String
+
+    On Error GoTo Failed
+
+    path = ThisWorkbook.Path & Application.PathSeparator & "Project List.xlsm"
+    If Len(Dir$(path)) = 0 Then
+        Set dialog = Application.FileDialog(msoFileDialogFilePicker)
+        dialog.AllowMultiSelect = False
+        dialog.Title = "Select colleague Project List.xlsm"
+        dialog.Filters.Clear
+        dialog.Filters.Add "Excel macro workbook", "*.xlsm"
+        If dialog.Show <> -1 Then Exit Sub
+        path = CStr(dialog.SelectedItems(1))
+    End If
+
+    If MsgBox("Seed/overlay projects from manual Excel into IAQ.db?" & vbCrLf & vbCrLf & path & vbCrLf & vbCrLf & "Existing project_key rows will be updated. Rows absent from Excel are NOT deleted.", vbYesNo + vbQuestion, "Project Sync") <> vbYes Then Exit Sub
+
+    backupFolder = ThisWorkbook.Path & Application.PathSeparator & "backup"
+    If Len(Dir$(backupFolder, vbDirectory)) = 0 Then MkDir backupFolder
+    backupPath = backupFolder & Application.PathSeparator & "IAQ_" & Format$(Now, "yyyymmdd_hhnnss") & ".db"
+    If Len(Dir$(DatabasePath())) > 0 Then FileCopy DatabasePath(), backupPath
+
+    EnsureProjectSchema
+    OpenDB DatabasePath()
+    RunSQL "BEGIN IMMEDIATE;"
+    inTransaction = True
+
+    Set wb = Application.Workbooks.Open(path, ReadOnly:=True, UpdateLinks:=0)
+
+    For Each ws In wb.Worksheets
+        If IsProjectSourceSheet(ws.Name) Then
+            sheetCount = sheetCount + 1
+            SyncProjectSheet ws, processed, skipped
+        End If
+    Next ws
+
+    RunSQL "INSERT INTO import_log(workbook_name,database_path,records_processed,records_failed,imported_by,result,import_completed_at) VALUES (?,?,?,?,?,'Completed',datetime('now'));", Array(wb.Name, DatabasePath(), processed, 0, Environ$("Username"))
+
+    RunSQL "COMMIT;"
+    inTransaction = False
+
+    wb.Close False
+    Set wb = Nothing
+    CloseDB
+
+    message = "Project sync completed." & vbCrLf & "Sheets scanned: " & sheetCount & vbCrLf & "Projects upserted: " & processed & vbCrLf & "Rows skipped: " & skipped & vbCrLf & "Backup: " & backupPath
+    If Not quiet Then MsgBox message, vbInformation, "Project Sync"
+    Exit Sub
+
+Failed:
+    message = Err.Description
+    On Error Resume Next
+    If inTransaction Then RunSQL "ROLLBACK;"
+    If Not wb Is Nothing Then wb.Close False
+    CloseDB
+    On Error GoTo 0
+    If Not quiet Then MsgBox "Project sync failed." & vbCrLf & vbCrLf & message, vbCritical, "Project Sync Failed"
+
+End Sub
+
+Private Function IsProjectSourceSheet(ByVal sheetName As String) As Boolean
+
+    Dim upperName As String
+
+    upperName = UCase$(sheetName)
+    If InStr(1, upperName, "_PROJECT_", vbTextCompare) > 0 Then
+        IsProjectSourceSheet = True
+        Exit Function
+    End If
+    If upperName Like "*PROJECT*20*" Then IsProjectSourceSheet = True
+
+End Function
+
+Private Sub SyncProjectSheet(ByVal ws As Worksheet, ByRef processed As Long, ByRef skipped As Long)
+
+    Dim headers As Object
+    Dim headerRow As Long
+    Dim lastRow As Long
+    Dim rowNumber As Long
+    Dim yearValue As Variant
+    Dim team As String
+    Dim quotationNo As String
+    Dim tlaReportNo As String
+    Dim tlaDosNo As String
+    Dim sgsReportNo As String
+    Dim company As String
+    Dim contactPerson As String
+    Dim telephone As String
+    Dim email As String
+    Dim category As String
+    Dim scopeType As String
+    Dim sitePremises As String
+    Dim measurementDate As String
+    Dim statusValue As String
+    Dim projectKey As String
+    Dim contractAmount As Variant
+    Dim projectAmount As Variant
+    Dim areaM2 As Variant
+    Dim sql As String
+
+    headerRow = FindProjectHeaderRow(ws)
+    If headerRow = 0 Then Exit Sub
+
+    Set headers = HeaderMap(ws, headerRow)
+    yearValue = GuessYearFromSheetName(ws.Name)
+    team = GuessTeamFromSheetName(ws.Name)
+
+    lastRow = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    If ws.Cells(ws.Rows.Count, 2).End(xlUp).Row > lastRow Then lastRow = ws.Cells(ws.Rows.Count, 2).End(xlUp).Row
+    If ws.Cells(ws.Rows.Count, 3).End(xlUp).Row > lastRow Then lastRow = ws.Cells(ws.Rows.Count, 3).End(xlUp).Row
+    If ws.Cells(ws.Rows.Count, 7).End(xlUp).Row > lastRow Then lastRow = ws.Cells(ws.Rows.Count, 7).End(xlUp).Row
+
+    For rowNumber = headerRow + 1 To lastRow
+        quotationNo = ProjectCellText(ws, headers, rowNumber, "Quotation No.|Quotation No")
+        tlaReportNo = ProjectCellText(ws, headers, rowNumber, "TLA Report No.|TLA Report No")
+        tlaDosNo = ProjectCellText(ws, headers, rowNumber, "TLA DOS. No.|TLA DOS No.|DOS No.")
+        sgsReportNo = ProjectCellText(ws, headers, rowNumber, "SGS Report No.|SGS Report No")
+        company = ProjectCellText(ws, headers, rowNumber, "Company (+ Contract No if any)|Company")
+        contactPerson = ProjectCellText(ws, headers, rowNumber, "Contact Person")
+        telephone = ProjectCellText(ws, headers, rowNumber, "Telephone|Tel")
+        email = ProjectCellText(ws, headers, rowNumber, "E-Mail|E-mail|Email")
+        category = ProjectCellText(ws, headers, rowNumber, "Category")
+        scopeType = ProjectCellText(ws, headers, rowNumber, "IAQ / IAQ Cert FS/ IAQ Cert RN / Others|Scope Type|Scope")
+        sitePremises = ProjectCellText(ws, headers, rowNumber, "Site / Premises|Site|Premises")
+        measurementDate = ProjectCellText(ws, headers, rowNumber, "Measurement Date")
+        statusValue = ProjectCellText(ws, headers, rowNumber, "Status|Change Quo Status|約期")
+        contractAmount = ProjectCellNumber(ws, headers, rowNumber, "Contract Amount")
+        projectAmount = ProjectCellNumber(ws, headers, rowNumber, "Project Amount")
+        areaM2 = ProjectCellNumber(ws, headers, rowNumber, "Area size (m2)|Area Size (m2)|Area")
+
+        If Len(tlaReportNo) > 0 Then
+            projectKey = UCase$(tlaReportNo)
+        ElseIf Len(quotationNo) > 0 Then
+            projectKey = UCase$(quotationNo)
+        ElseIf Len(sgsReportNo) > 0 Then
+            projectKey = UCase$(sgsReportNo)
+        Else
+            If Len(company) > 0 Or Len(sitePremises) > 0 Then skipped = skipped + 1
+            GoTo NextRow
+        End If
+
+        If Len(statusValue) = 0 Then statusValue = "PLANNED"
+
+        sql = "INSERT INTO project(project_key,quotation_no,tla_report_no,tla_dos_no,sgs_report_no,company,contact_person,telephone,email,category,scope_type,site_premises,measurement_date,status,year,source_team,contract_amount,project_amount,area_m2,record_status,source_sheet,source_row,updated_at) "
+        sql = sql & "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'ACTIVE',?,?,datetime('now')) "
+        sql = sql & "ON CONFLICT(project_key) DO UPDATE SET quotation_no=excluded.quotation_no,tla_report_no=excluded.tla_report_no,tla_dos_no=excluded.tla_dos_no,sgs_report_no=excluded.sgs_report_no,"
+        sql = sql & "company=excluded.company,contact_person=excluded.contact_person,telephone=excluded.telephone,email=excluded.email,category=excluded.category,scope_type=excluded.scope_type,"
+        sql = sql & "site_premises=excluded.site_premises,measurement_date=excluded.measurement_date,status=excluded.status,year=excluded.year,source_team=excluded.source_team,"
+        sql = sql & "contract_amount=excluded.contract_amount,project_amount=excluded.project_amount,area_m2=excluded.area_m2,source_sheet=excluded.source_sheet,source_row=excluded.source_row,updated_at=datetime('now');"
+        RunSQL sql, Array(projectKey, NullIfEmpty(quotationNo), NullIfEmpty(tlaReportNo), NullIfEmpty(tlaDosNo), NullIfEmpty(sgsReportNo), NullIfEmpty(company), NullIfEmpty(contactPerson), NullIfEmpty(telephone), NullIfEmpty(email), NullIfEmpty(category), NullIfEmpty(scopeType), NullIfEmpty(sitePremises), NullIfEmpty(measurementDate), statusValue, yearValue, NullIfEmpty(team), contractAmount, projectAmount, areaM2, ws.Name, rowNumber)
+
+        processed = processed + 1
+NextRow:
+    Next rowNumber
+
+End Sub
+
+Private Function FindProjectHeaderRow(ByVal ws As Worksheet) As Long
+
+    Dim r As Long
+    Dim c As Long
+    Dim text As String
+
+    For r = 1 To 10
+        For c = 1 To 20
+            text = NormalizeHeader(ws.Cells(r, c).Value2)
+            If text = "QUOTATION NO" Or text = "QUOTATION NO." Or text = "COMPANY" Or text = "COMPANY (+ CONTRACT NO IF ANY)" Then
+                FindProjectHeaderRow = r
+                Exit Function
+            End If
+        Next c
+    Next r
+
+End Function
+
+Private Function GuessYearFromSheetName(ByVal sheetName As String) As Variant
+
+    Dim i As Long
+    Dim token As String
+
+    For i = 2000 To 2099
+        token = CStr(i)
+        If InStr(1, sheetName, token, vbTextCompare) > 0 Then
+            GuessYearFromSheetName = i
+            Exit Function
+        End If
+    Next i
+
+    GuessYearFromSheetName = Null
+
+End Function
+
+Private Function GuessTeamFromSheetName(ByVal sheetName As String) As String
+
+    Dim upperName As String
+
+    upperName = UCase$(sheetName)
+    If InStr(1, upperName, "TLA", vbTextCompare) > 0 Then
+        GuessTeamFromSheetName = "TLA"
+    ElseIf InStr(1, upperName, "EHS", vbTextCompare) > 0 Then
+        GuessTeamFromSheetName = "EHS"
+    Else
+        GuessTeamFromSheetName = "OTHER"
+    End If
+
+End Function
+
+Private Function ProjectCellText(ByVal ws As Worksheet, ByVal headers As Object, ByVal rowNumber As Long, ByVal aliases As String) As String
+
+    Dim col As Long
+    Dim value As Variant
+
+    col = FindColumn(headers, aliases)
+    If col = 0 Then Exit Function
+    value = ws.Cells(rowNumber, col).Value2
+    If IsError(value) Or IsEmpty(value) Or IsNull(value) Then Exit Function
+    ProjectCellText = Trim$(CStr(value))
+
+End Function
+
+Private Function ProjectCellNumber(ByVal ws As Worksheet, ByVal headers As Object, ByVal rowNumber As Long, ByVal aliases As String) As Variant
+
+    Dim text As String
+
+    text = ProjectCellText(ws, headers, rowNumber, aliases)
+    If Len(text) = 0 Then
+        ProjectCellNumber = Null
+    ElseIf IsNumeric(text) Then
+        ProjectCellNumber = CDbl(Val(text))
+    Else
+        ProjectCellNumber = Null
+    End If
+
+End Function
+
+Private Function NullIfEmpty(ByVal text As String) As Variant
+
+    If Len(Trim$(text)) = 0 Then
+        NullIfEmpty = Null
+    Else
+        NullIfEmpty = text
+    End If
+
+End Function

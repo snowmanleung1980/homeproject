@@ -108,16 +108,16 @@ Public Sub ProjectUI_Setup(Optional ByVal quiet As Boolean = False)
     ws.Cells.Clear
     PDeleteButtons ws
 
-    ws.Range("A1").Value2 = "IAQ Project List"
+    ws.Range("A1").Value2 = "IAQ Project"
     ws.Range("A1").Font.Bold = True
     ws.Range("A1").Font.Size = 16
     ws.Range("A2").Value2 = "SQLite database: " & DatabasePath()
-    ws.Range("A3").Value2 = "Add / Modify / Delete / Search. Writes unified IAQ DB."
+    ws.Range("A3").Value2 = "Part of IAQ system.xlsm. Colleague manual list: Project List.xlsm (seed/overlay into DB)."
 
     PMakeButton ws, ws.Range("A5"), "Open project editor", "ProjectUI_OpenEditor"
     PMakeButton ws, ws.Range("C5"), "Add new project", "ProjectUI_New"
     PMakeButton ws, ws.Range("A7"), "Search projects", "ProjectUI_OpenSearch"
-    PMakeButton ws, ws.Range("C7"), "Refresh IAQ Home stats", "UI_RefreshDashboard"
+    PMakeButton ws, ws.Range("C7"), "Seed/overlay from Project List.xlsm", "Project_SyncFromManualWorkbook"
 
     ws.Range("A10").Value2 = "Total projects:"
     ws.Range("A11").Value2 = "Active:"
