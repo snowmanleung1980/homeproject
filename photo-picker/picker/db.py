@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS photos (
     size INTEGER,
     mtime REAL,
     sidecar TEXT,
-    status TEXT DEFAULT 'scanned',   -- scanned / prepped / ready / error
+    status TEXT DEFAULT 'scanned',   -- scanned / prepped / exact_dup / error
     error TEXT,
     ts REAL,                         -- 拍攝時間 (epoch)
     width INTEGER,
@@ -104,6 +104,7 @@ def init_db(path: str) -> None:
             if col not in cols:
                 conn.execute(f"ALTER TABLE photos ADD COLUMN {col} {typ}")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_fp ON photos(fp)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_batch_fp ON photos(batch_id, fp)")
         bcols = {r["name"] for r in conn.execute("PRAGMA table_info(batches)")}
         for col, typ in (("sim", "REAL"), ("keep_n", "INTEGER")):
             if col not in bcols:

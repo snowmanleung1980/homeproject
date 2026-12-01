@@ -29,10 +29,21 @@ grouping:
   window_sec: 180      # 只比較拍攝時間相差在此秒數內的照片
   max_span_sec: 300    # 單一組的總時間跨度上限, 避免一長串連續場景被連成一大組
 
-# CLIP 美學評分 (本機 CPU, 離線)。vit_l_14 最準但較慢; vit_b_32 快很多但較粗
+# Prep / 去重加速 (Wave 1)
+prep:
+  write_batch: 48
+  reuse_files_fp: true
+  leader_follower: true
+
+dup:
+  l0_before_prep: true
+  singleton_skip_clip: true
+
+# CLIP 美學評分 (本機 CPU, 離線)。鎖定 vit_l_14；禁止以 vit_b_32 當主速度槓桿
 aesthetic:
   enabled: true
-  model: vit_l_14      # vit_l_14 / vit_b_16 / vit_b_32
+  model: vit_l_14      # 鎖定 vit_l_14（Wave 2 才談 runtime/onnx）
+  runtime: pytorch     # pytorch | onnx（ONNX 僅 Wave 2，須過對齊閘門）
   threads: 6           # 使用的 CPU 執行緒 (調低可讓筆電更順)
   batch: 8
   weight: 0.6          # 本機分數中美學佔的比例 (其餘為清晰度/曝光/人臉)

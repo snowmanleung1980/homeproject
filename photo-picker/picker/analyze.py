@@ -82,10 +82,10 @@ def ensure_thumb(cfg: dict, path: str, fp, pid=None):
 
 def process_one(row: dict, cfg: dict) -> dict:
     """在執行緒中處理一張照片, 回傳要更新到 DB 的欄位。例外不外拋。
-    先算檔案指紋; 若快取已有分析結果就直接沿用, 不必解碼整張照片。"""
+    優先複用列上／files 已有的 fp; 若快取已有分析結果就直接沿用, 不必解碼整張照片。"""
     try:
         path = row["path"]
-        fp = cache.safe_fingerprint(path)
+        fp = row.get("fp") or cache.safe_fingerprint(path)
         if fp is None:
             raise OSError("無法讀取檔案")
         hit = cache.get(_thread_conn(cfg), fp)

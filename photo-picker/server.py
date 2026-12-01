@@ -345,10 +345,13 @@ def photo_group(pid: int):
         c.close()
         return {"items": []}
     rows = c.execute(
-        "SELECT id,local_score,aesthetic,vlm_score,dup_of,manual FROM photos WHERE batch_id=? AND grp=? ORDER BY local_score DESC",
+        """SELECT id,local_score,tech_score,aesthetic,vlm_score,dup_of,manual,ts,mtime
+           FROM photos WHERE batch_id=? AND grp=?
+           ORDER BY COALESCE(aesthetic, tech_score, local_score, ts, mtime) DESC""",
         (p["batch_id"], p["grp"]),
     ).fetchall()
     c.close()
+    # aesthetic 可能為 NULL (Singleton Skip); 前端用 scoreKey 回退, 此處亦安全
     return {"items": [dict(r) for r in rows]}
 
 

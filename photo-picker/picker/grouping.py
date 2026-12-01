@@ -66,7 +66,11 @@ def group_items(items: list[dict], sim_thr: float, near_dup: float, keep: int, w
 
 
 def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) -> dict:
-    """讀取批次的照片, 分組並更新 dup_of / grp / cand。可隨時重跑, 不需重新評分。"""
+    """讀取批次的照片, 分組並更新 dup_of / grp / cand。可隨時重跑, 不需重新評分。
+
+    綁定: 只重算 near-dup (status='prepped')；L0 exact_dup Followers 必須繼續綁在
+    Leader (dup_of / grp 不可被清掉)。Leader 的 grp 更新後同步到 Followers。
+    """
     g = cfg.get("grouping", {})
     b = conn.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
     sim = sim if sim is not None else (b["sim"] if b["sim"] is not None else g.get("sim", 0.9))
@@ -79,7 +83,13 @@ def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) 
         (bid,),
     ).fetchall()
     items = [
-        {"id": r["id"], "ts": r["ts"] or 0, "h": int(r["phash"], 16), "emb": blob_to_emb(r["emb"]), "score": r["local_score"]}
+        {
+            "id": r["id"],
+            "ts": r["ts"] or 0,
+            "h": int(r["phash"], 16) if r["phash"] else 0,
+            "emb": blob_to_emb(r["emb"]),
+            "score": r["local_score"],
+        }
         for r in rows
     ]
     groups, kept = group_items(
@@ -100,9 +110,38 @@ def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) 
     n_b = max(1, math.ceil(total * (b["b_ratio"] or 0.3)))
     cand = [(it["id"],) for it in valid[:n_b]]
 
+    followers = []
     with conn:
-        conn.execute("UPDATE photos SET dup_of=NULL, cand=0, grp=NULL WHERE batch_id=?", (bid,))
+        # 只清 near-dup 參與列; 保留 L0 exact_dup 的 dup_of/grp
+        conn.execute(
+            "UPDATE photos SET dup_of=NULL, cand=0, grp=NULL WHERE batch_id=? AND status='prepped'",
+            (bid,),
+        )
         conn.executemany("UPDATE photos SET grp=? WHERE id=?", grp_map)
         conn.executemany("UPDATE photos SET dup_of=? WHERE id=?", drops)
         conn.executemany("UPDATE photos SET cand=1 WHERE id=?", cand)
-    return {"groups": len(groups), "dropped": len(drops), "cand": len(cand), "sim": sim, "keep": keep, "has_emb": sum(1 for it in items if it["emb"] is not None), "n": len(items)}
+        # 同步 exact_dup Followers → Leader 目前的 grp; dup_of 維持 Leader
+        followers = conn.execute(
+            """SELECT id, dup_of FROM photos
+               WHERE batch_id=? AND status='exact_dup' AND dup_of IS NOT NULL""",
+            (bid,),
+        ).fetchall()
+        for f in followers:
+            leader = conn.execute("SELECT id, grp FROM photos WHERE id=?", (f["dup_of"],)).fetchone()
+            if not leader:
+                continue
+            grp = leader["grp"] if leader["grp"] is not None else leader["id"]
+            conn.execute(
+                "UPDATE photos SET grp=?, cand=0, dup_of=? WHERE id=?",
+                (grp, leader["id"], f["id"]),
+            )
+    return {
+        "groups": len(groups),
+        "dropped": len(drops),
+        "cand": len(cand),
+        "sim": sim,
+        "keep": keep,
+        "has_emb": sum(1 for it in items if it["emb"] is not None),
+        "n": len(items),
+        "l0_bound": len(followers),
+    }

@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""Phase 0 smoke + baseline for photo-picker Wave 1.
+
+Standalone (no pytest). Uses a temp directory + temp SQLite only.
+Never opens production data/ or any NAS path.
+
+Run from anywhere:
+  photo-picker\\.venv\\Scripts\\python.exe photo-picker\\scripts\\smoke_test.py
+  # or, from photo-picker/:
+  .venv\\Scripts\\python.exe scripts\\smoke_test.py
+
+Optional (stubs for later waves; default off):
+  --wave2-onnx-parity     Wave 2: ONNX vs PyTorch vit_l_14 cos>=0.999 (stub / skip if no models)
+  --wave4-livephoto-pools Wave 4: HEIC+MOV Live Photo separate pools (fixture flag only for now)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from PIL import Image  # noqa: E402
+
+from picker import cache  # noqa: E402
+from picker import db as dbm  # noqa: E402
+from picker.grouping import apply_grouping  # noqa: E402
+from picker.runner import Runner  # noqa: E402
+
+
+class Fail(Exception):
+    pass
+
+
+def _ok(name: str, detail: str = "") -> None:
+    print(f"  PASS  {name}" + (f" — {detail}" if detail else ""))
+
+
+def _make_jpeg(path: Path, color, size=(1280, 960), quality=90) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, color).save(path, "JPEG", quality=quality)
+
+
+def _copy_bytes(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+
+
+def _cfg(tmp: Path) -> dict:
+    """Minimal in-memory config pointing only at temp paths."""
+    cache_dir = tmp / "cache"
+    out_dir = tmp / "output"
+    db_path = tmp / "db" / "smoke.sqlite"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "thumbs").mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return {
+        "cache_dir": str(cache_dir),
+        "output_dir": str(out_dir),
+        "db_path": str(db_path),
+        "thumb_size": 512,
+        "thumb_quality": 85,
+        "workers": 2,
+        "low_priority": False,
+        "min_long_edge": 800,  # fixtures are 1280-wide; allow
+        "blur_min": 0,
+        "dark_max_mean": 0,
+        "bright_min_mean": 255,
+        "dup_hamming": 6,
+        "cache": {"index_workers": 4, "max_thumb_gb": 1, "missing_days": 30, "backup_keep": 1},
+        "grouping": {"keep": 2, "sim": 0.9, "near_dup": 0.97, "window_sec": 180, "max_span_sec": 300},
+        "prep": {"write_batch": 16, "reuse_files_fp": True, "leader_follower": True},
+        "dup": {"l0_before_prep": True, "singleton_skip_clip": True},
+        "aesthetic": {
+            "enabled": True,
+            "model": "vit_l_14",
+            "runtime": "pytorch",
+            "threads": 2,
+            "batch": 4,
+            "weight": 0.6,
+            "low": 4.0,
+            "high": 7.0,
+        },
+        "lmstudio": {"url": "http://127.0.0.1:9/v1", "model": "none", "timeout": 1, "retry_wait": 1},
+        "server": {"host": "127.0.0.1", "port": 8000},
+    }
+
+
+class StubAesthetic:
+    """Counts CLIP calls without loading vit_l_14 (Phase 0 / CI friendly)."""
+
+    name = "stub_vit_l_14"
+    batch = 4
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def score_files(self, paths: list[str]):
+        import numpy as np
+
+        scores, embs = [], []
+        for p in paths:
+            self.calls.append(p)
+            if not p:
+                scores.append(None)
+                embs.append(None)
+            else:
+                scores.append(5.5)
+                v = np.ones(16, dtype=np.float32)
+                v /= float(np.linalg.norm(v))
+                embs.append(v)
+        return scores, embs
+
+
+def _rate(n: int, sec: float) -> str:
+    if sec <= 0:
+        return f"{n}/?s"
+    return f"{n / sec:.2f}/s ({n} in {sec:.2f}s)"
+
+
+def test_l0_exact_dup(cfg: dict, fixtures: Path, timings: dict) -> None:
+    """3 same-content files, different paths → shortest path is Leader; Followers skip prep/CLIP."""
+    print("\n[1] Exact-dup L0")
+    src = fixtures / "canon.jpg"
+    _make_jpeg(src, (40, 120, 200))
+    # path length: a/x.jpg < copies/longer_name.jpg < deep/nested/copy.jpg
+    p_short = fixtures / "a" / "x.jpg"
+    p_mid = fixtures / "copies" / "longer_name.jpg"
+    p_long = fixtures / "deep" / "nested" / "copy.jpg"
+    for p in (p_short, p_mid, p_long):
+        _copy_bytes(src, p)
+
+    dbm.init_db(cfg["db_path"])
+    conn = dbm.connect(cfg["db_path"])
+    folders = [str(fixtures)]
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO batches(name,folders,sample_n,b_ratio,a_ratio,model,scan_done) VALUES (?,?,?,?,?,?,0)",
+            ("l0", json.dumps(folders), 0, 0.5, 0.2, None),
+        )
+        bid = cur.lastrowid
+
+    runner = Runner(cfg)
+    runner.batch_id = bid
+    runner._run.set()  # direct stage calls (not start()) must not block on pause gate
+
+    t0 = time.perf_counter()
+    # Manual scan insert (same as scan_folders output shape) — no NAS
+    items = []
+    for p in (p_short, p_mid, p_long):
+        st = p.stat()
+        items.append((str(p), st.st_size, st.st_mtime, None))
+    with conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO photos(batch_id,path,size,mtime,sidecar) VALUES (?,?,?,?,?)",
+            [(bid, *it) for it in items],
+        )
+        conn.execute("UPDATE batches SET scan_done=1 WHERE id=?", (bid,))
+    timings["scan_sec"] = time.perf_counter() - t0
+    timings["scan_n"] = len(items)
+
+    t0 = time.perf_counter()
+    fp_calls = {"n": 0}
+    real_fp = cache.safe_fingerprint
+
+    def counted_fp(path):
+        fp_calls["n"] += 1
+        return real_fp(path)
+
+    cache.safe_fingerprint = counted_fp  # type: ignore[assignment]
+    try:
+        runner._fill_fps(conn, bid)
+        first_fp_calls = fp_calls["n"]
+        runner._do_l0(conn, bid)
+    finally:
+        cache.safe_fingerprint = real_fp  # type: ignore[assignment]
+    timings["index_sec"] = time.perf_counter() - t0
+    timings["index_n"] = first_fp_calls
+    timings["fp_calls_first"] = first_fp_calls
+
+    rows = {r["path"]: dict(r) for r in conn.execute("SELECT * FROM photos WHERE batch_id=?", (bid,))}
+    leader = rows[str(p_short)]
+    if leader["status"] != "scanned" or leader["dup_of"] is not None:
+        raise Fail(f"Leader should stay scanned unbound, got {leader}")
+    for p in (p_mid, p_long):
+        f = rows[str(p)]
+        if f["status"] != "exact_dup" or f["dup_of"] != leader["id"]:
+            raise Fail(f"Follower {p.name} not bound to Leader: {f}")
+    if len(set(r["fp"] for r in rows.values())) != 1:
+        raise Fail("all three should share one fp")
+    _ok("L0 leader=shortest path", str(p_short))
+    _ok("L0 followers=exact_dup", f"dup_of={leader['id']}")
+
+    # Prep: only Leader should enter process_one; stub by counting scanned before/after
+    scanned_before = conn.execute(
+        "SELECT COUNT(*) FROM photos WHERE batch_id=? AND status='scanned'", (bid,)
+    ).fetchone()[0]
+    if scanned_before != 1:
+        raise Fail(f"expected 1 scanned Leader before prep, got {scanned_before}")
+
+    t0 = time.perf_counter()
+    runner._do_prep(conn, bid)
+    timings["prep_sec"] = time.perf_counter() - t0
+    timings["prep_n"] = runner.stats["prep_leaders"]
+
+    leaders_prepped = conn.execute(
+        "SELECT COUNT(*) FROM photos WHERE batch_id=? AND status='prepped'", (bid,)
+    ).fetchone()[0]
+    followers = conn.execute(
+        "SELECT COUNT(*) FROM photos WHERE batch_id=? AND status='exact_dup'", (bid,)
+    ).fetchone()[0]
+    if leaders_prepped != 1 or followers != 2:
+        raise Fail(f"after prep: prepped={leaders_prepped} exact_dup={followers}")
+    if runner.stats["prep_leaders"] != 1:
+        raise Fail(f"prep_leaders should be 1, got {runner.stats['prep_leaders']}")
+    _ok("prep only Leader", f"leaders={runner.stats['prep_leaders']} bulk={runner.stats['prep_followers_bulk']}")
+
+    # CLIP: Followers must not be scored. Temporarily disable singleton skip so the
+    # lone Leader is still scored (singleton behaviour is covered in test [3]).
+    prev_skip = cfg["dup"]["singleton_skip_clip"]
+    cfg["dup"]["singleton_skip_clip"] = False
+    stub = StubAesthetic()
+    runner._aes = stub
+    try:
+        t0 = time.perf_counter()
+        runner._do_aesthetic(conn, bid)
+        timings["clip_sec"] = time.perf_counter() - t0
+        timings["clip_n"] = len(stub.calls)
+    finally:
+        cfg["dup"]["singleton_skip_clip"] = prev_skip
+    if len(stub.calls) != 1:
+        raise Fail(f"CLIP should run once for Leader only, calls={len(stub.calls)}")
+    aes_null_followers = conn.execute(
+        "SELECT COUNT(*) FROM photos WHERE batch_id=? AND status='exact_dup' AND aesthetic IS NULL",
+        (bid,),
+    ).fetchone()[0]
+    if aes_null_followers != 2:
+        raise Fail("exact_dup followers must skip CLIP (aesthetic NULL)")
+    _ok("followers skip CLIP", f"stub_calls={len(stub.calls)}")
+
+    # Regroup must keep L0 bindings
+    apply_grouping(conn, bid, cfg)
+    for p in (p_mid, p_long):
+        f = conn.execute("SELECT status,dup_of FROM photos WHERE path=?", (str(p),)).fetchone()
+        if f["status"] != "exact_dup" or f["dup_of"] != leader["id"]:
+            raise Fail(f"regroup dropped L0 binding for {p}: {dict(f)}")
+    _ok("regroup keeps L0 bindings")
+
+    # Seed files table for incremental test reuse
+    fp = leader["fp"]
+    with conn:
+        for p in (p_short, p_mid, p_long):
+            st = p.stat()
+            conn.execute(
+                """INSERT OR REPLACE INTO files(path,root,size,mtime,fp,last_seen,missing_since)
+                   VALUES (?,?,?,?,?,?,NULL)""",
+                (str(p), str(fixtures), st.st_size, st.st_mtime, fp, time.time()),
+            )
+    conn.close()
+    return  # noqa: RET501 — keep structure parallel with other tests
+
+
+def test_incremental_fp_reuse(cfg: dict, fixtures: Path, timings: dict) -> None:
+    """Second fill on same batch: reuse files.fp → new fingerprint count = 0."""
+    print("\n[2] Incremental rerun (files.fp reuse)")
+    conn = dbm.connect(cfg["db_path"])
+    bid = conn.execute("SELECT id FROM batches ORDER BY id DESC LIMIT 1").fetchone()[0]
+
+    # Reset photos.fp to NULL but leave files.fp intact; status back to scanned for fill path
+    with conn:
+        conn.execute(
+            """UPDATE photos SET fp=NULL, status='scanned', dup_of=NULL, grp=NULL, cand=0,
+                   aesthetic=NULL, emb=NULL, tech_score=NULL, local_score=NULL,
+                   blur=NULL, brightness=NULL, faces=NULL, phash=NULL, reject_reason=NULL, error=NULL
+               WHERE batch_id=?""",
+            (bid,),
+        )
+
+    runner = Runner(cfg)
+    runner.batch_id = bid
+    runner._run.set()
+    fp_calls = {"n": 0}
+    real_fp = cache.safe_fingerprint
+
+    def counted_fp(path):
+        fp_calls["n"] += 1
+        return real_fp(path)
+
+    cache.safe_fingerprint = counted_fp  # type: ignore[assignment]
+    try:
+        t0 = time.perf_counter()
+        runner._fill_fps(conn, bid)
+        timings["index_rerun_sec"] = time.perf_counter() - t0
+    finally:
+        cache.safe_fingerprint = real_fp  # type: ignore[assignment]
+
+    nulls = conn.execute(
+        "SELECT COUNT(*) FROM photos WHERE batch_id=? AND fp IS NULL", (bid,)
+    ).fetchone()[0]
+    if nulls:
+        raise Fail(f"fp still NULL on {nulls} rows after reuse")
+    if fp_calls["n"] != 0:
+        raise Fail(f"expected 0 new fingerprints on rerun, got {fp_calls['n']}")
+    timings["fp_calls_rerun"] = fp_calls["n"]
+    _ok("reuse files.fp", "new fingerprint count = 0")
+    conn.close()
+
+
+def test_singleton_skip(cfg: dict, fixtures: Path, timings: dict) -> None:
+    """1 isolated + 2 within 180s → isolated skips CLIP; query/sort OK with aesthetic IS NULL."""
+    print("\n[3] Singleton Skip")
+    a = fixtures / "solo" / "alone.jpg"
+    b = fixtures / "burst" / "b1.jpg"
+    c = fixtures / "burst" / "b2.jpg"
+    _make_jpeg(a, (200, 40, 40))
+    _make_jpeg(b, (40, 200, 40))
+    _make_jpeg(c, (40, 40, 200))
+
+    base = time.time()
+    # touch mtimes: alone far away; burst within 30s
+    os.utime(a, (base - 10_000, base - 10_000))
+    os.utime(b, (base, base))
+    os.utime(c, (base + 30, base + 30))
+
+    conn = dbm.connect(cfg["db_path"])
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO batches(name,folders,sample_n,b_ratio,a_ratio,model,scan_done) VALUES (?,?,?,?,?,?,1)",
+            ("singleton", json.dumps([str(fixtures / "solo"), str(fixtures / "burst")]), 0, 0.5, 0.2, None),
+        )
+        bid = cur.lastrowid
+        for p, ts in ((a, base - 10_000), (b, base), (c, base + 30)):
+            st = p.stat()
+            fp = cache.safe_fingerprint(str(p))
+            conn.execute(
+                """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,tech_score,local_score,phash,blur,brightness,faces,orig_long,width,height)
+                   VALUES (?,?,?,?,NULL,'prepped',?,?,?,?, 'ffffffffffffffff', 100, 120, 0, 1280, 1280, 960)""",
+                (bid, str(p), st.st_size, st.st_mtime, fp, ts, 0.5, 0.5),
+            )
+
+    runner = Runner(cfg)
+    runner.batch_id = bid
+    runner._run.set()
+    alone = runner._singleton_ids(conn, bid)
+    if len(alone) != 1:
+        raise Fail(f"expected 1 singleton, got {alone}")
+    alone_id = next(iter(alone))
+    path_alone = conn.execute("SELECT path FROM photos WHERE id=?", (alone_id,)).fetchone()["path"]
+    if Path(path_alone).name != "alone.jpg":
+        raise Fail(f"singleton should be alone.jpg, got {path_alone}")
+    _ok("singleton detection", "alone.jpg")
+
+    stub = StubAesthetic()
+    runner._aes = stub
+    t0 = time.perf_counter()
+    runner._do_aesthetic(conn, bid)
+    timings["clip_singleton_sec"] = time.perf_counter() - t0
+    timings["clip_singleton_n"] = len(stub.calls)
+
+    row_a = conn.execute("SELECT aesthetic, local_score, tech_score, ts FROM photos WHERE id=?", (alone_id,)).fetchone()
+    if row_a["aesthetic"] is not None:
+        raise Fail(f"isolated photo must keep aesthetic NULL, got {row_a['aesthetic']}")
+    if len(stub.calls) != 2:
+        raise Fail(f"CLIP should score only the 2 burst neighbors, got {len(stub.calls)}")
+    _ok("isolated skips CLIP", f"stub_calls={len(stub.calls)}")
+
+    # Query / sort must not crash with aesthetic IS NULL (mirrors UI scoreKey fallback)
+    sorted_rows = conn.execute(
+        """SELECT id, path, aesthetic, tech_score, local_score, ts
+           FROM photos WHERE batch_id=?
+           ORDER BY COALESCE(aesthetic, tech_score, local_score, ts) DESC""",
+        (bid,),
+    ).fetchall()
+    if len(sorted_rows) != 3:
+        raise Fail("sort query returned wrong count")
+    # JS-equivalent fallback
+    def score_key(r):
+        aes = r["aesthetic"]
+        if aes is not None and aes >= 0:
+            return aes
+        if r["tech_score"] is not None:
+            return r["tech_score"]
+        if r["local_score"] is not None:
+            return r["local_score"]
+        return r["ts"] or 0
+
+    _ = sorted((dict(r) for r in sorted_rows), key=score_key, reverse=True)
+    _ok("query/sort OK with aesthetic IS NULL")
+    conn.close()
+
+
+def opt_wave2_onnx_parity(cfg: dict) -> None:
+    print("\n[opt] Wave2 ONNX vs PyTorch vit_l_14 cos>=0.999")
+    print("  SKIP  not implemented in Wave 1 (flag reserved). Require aesthetic.runtime parity gate later.")
+
+
+def opt_wave4_livephoto_pools(fixtures: Path) -> None:
+    print("\n[opt] Wave4 Live Photo separate pools (HEIC+MOV)")
+    # Create placeholder sidecar pair names only — do not decode video
+    heic = fixtures / "live" / "IMG_0001.HEIC"
+    mov = fixtures / "live" / "IMG_0001.MOV"
+    heic.parent.mkdir(parents=True, exist_ok=True)
+    heic.write_bytes(b"heic-placeholder")
+    mov.write_bytes(b"mov-placeholder")
+    print(f"  FIXTURE  {heic.name} + {mov.name} created (pools logic = Wave 4; not asserted yet)")
+    print("  SKIP  separate_media_pools not in Wave 1 scope")
+
+
+def print_baseline(timings: dict) -> None:
+    print("\n=== Baseline timings ===")
+    scan_n = timings.get("scan_n", 0)
+    scan_sec = timings.get("scan_sec", 0.0)
+    index_n = timings.get("index_n", 0)
+    index_sec = timings.get("index_sec", 0.0)
+    prep_n = timings.get("prep_n", 0)
+    prep_sec = timings.get("prep_sec", 0.0)
+    clip_n = timings.get("clip_n", 0)
+    clip_sec = timings.get("clip_sec", 0.0)
+    print(f"  scan     {_rate(scan_n, scan_sec)}")
+    print(f"  index/fp {_rate(index_n, index_sec)}  (files/s fingerprint)")
+    print(f"  prep     {_rate(prep_n, prep_sec)}  (imgs/s Leaders)")
+    print(f"  CLIP     {_rate(clip_n, clip_sec)}  (imgs/s; stub in Phase 0)")
+    if "fp_calls_rerun" in timings:
+        print(f"  rerun fp calls: {timings['fp_calls_rerun']} (expect 0)")
+    print("  How to measure on real batches:")
+    print("    1) Create a small sample batch in the UI (sample_n).")
+    print("    2) Start/resume; watch live message for L0/prep/CLIP/stats line.")
+    print("    3) Runner.snapshot()['stats'] exposes l0_followers, prep_leaders,")
+    print("       prep_followers_bulk, singleton_skip, and stage seconds.")
+    print("    4) Re-run this script after Wave changes to compare rates above.")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="photo-picker Phase 0 smoke + baseline")
+    ap.add_argument("--wave2-onnx-parity", action="store_true", help="optional Wave2 parity stub")
+    ap.add_argument("--wave4-livephoto-pools", action="store_true", help="optional Wave4 Live Photo fixture stub")
+    ap.add_argument("--keep-tmp", action="store_true", help="print temp dir and do not delete")
+    args = ap.parse_args()
+
+    tmp = Path(tempfile.mkdtemp(prefix="photo-picker-smoke-"))
+    print(f"Phase 0 smoke — temp={tmp}")
+    print(f"ROOT={ROOT}")
+    # Hard guard: never point at production data/
+    prod = ROOT / "data"
+    assert not str(tmp).startswith(str(prod)), "refusing to use production data path"
+
+    cfg = _cfg(tmp)
+    fixtures = tmp / "fixtures"
+    fixtures.mkdir()
+    timings: dict = {}
+    failed = 0
+    try:
+        test_l0_exact_dup(cfg, fixtures, timings)
+        test_incremental_fp_reuse(cfg, fixtures, timings)
+        test_singleton_skip(cfg, fixtures, timings)
+        if args.wave2_onnx_parity:
+            opt_wave2_onnx_parity(cfg)
+        if args.wave4_livephoto_pools:
+            opt_wave4_livephoto_pools(fixtures)
+        print_baseline(timings)
+        print("\nALL PHASE 0 CHECKS PASSED")
+        return 0
+    except Exception as e:  # noqa: BLE001
+        failed = 1
+        print(f"\nFAIL: {type(e).__name__}: {e}")
+        traceback.print_exc()
+        return 1
+    finally:
+        if args.keep_tmp or failed:
+            print(f"(temp kept: {tmp})")
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

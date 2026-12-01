@@ -7,6 +7,16 @@ const api = async (url, opt) => {
 const post = (url, body) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmtEta = (s) => (s == null ? "" : s >= 3600 ? `${Math.floor(s / 3600)}時${Math.floor((s % 3600) / 60)}分` : s >= 60 ? `${Math.floor(s / 60)}分${s % 60}秒` : `${s}秒`);
+/** Singleton Skip 可能留下 aesthetic=null；排序/顯示回退 tech/local → 拍攝時間。 */
+const scoreKey = (i) => {
+  const aes = i.aesthetic;
+  if (aes != null && aes >= 0) return aes;
+  if (i.tech_score != null) return i.tech_score;
+  if (i.local_score != null) return i.local_score;
+  return i.ts ?? i.mtime ?? 0;
+};
+const fmtAes = (i) => (i.aesthetic != null && i.aesthetic >= 0 ? i.aesthetic.toFixed(1) : "-");
+const fmtLocal = (i) => (Number(i.local_score ?? i.tech_score ?? 0)).toFixed(2);
 
 let curPath = "", parentPath = null, chosen = [], selBatch = null, which = "A";
 
@@ -133,7 +143,7 @@ async function showResults() {
   $("grid").innerHTML = r.items.map((i) => `
     <div class="ph ${i.manual === -1 ? "ex" : ""}">
       <img src="/api/thumb/${i.id}" loading="lazy" data-big="${i.id}">
-      <div><b>${i.vlm_score != null ? i.vlm_score.toFixed(1) : "-"}</b> / 本機 ${(i.local_score ?? 0).toFixed(2)} / 美學 ${i.aesthetic != null && i.aesthetic >= 0 ? i.aesthetic.toFixed(1) : "-"}<br>
+      <div><b>${i.vlm_score != null ? i.vlm_score.toFixed(1) : "-"}</b> / 本機 ${fmtLocal(i)} / 美學 ${fmtAes(i)}<br>
       ${i.group_size > 1 ? `<span class="badge" data-grp="${i.id}">相似組 ${i.group_size} 張 ▸</span><br>` : ""}
       <span title="${esc(i.path)}">${esc(i.reason)}</span><br>
       <a href="#" data-m="1" data-id="${i.id}">★必選</a> <a href="#" data-m="-1" data-id="${i.id}">✕排除</a>
@@ -151,7 +161,7 @@ async function showGroup(pid) {
   $("grpgrid").innerHTML = r.items.map((i) => `
     <div class="ph ${i.dup_of == null ? "keep" : "drop"}">
       <img src="/api/thumb/${i.id}" loading="lazy" data-big="${i.id}">
-      <div>${i.dup_of == null ? "保留" : "剔除"} · 本機 ${(i.local_score ?? 0).toFixed(2)} · 美學 ${i.aesthetic != null && i.aesthetic >= 0 ? i.aesthetic.toFixed(1) : "-"}<br>
+      <div>${i.dup_of == null ? "保留" : "剔除"} · 本機 ${fmtLocal(i)} · 美學 ${fmtAes(i)}<br>
       <a href="#" data-gm="1" data-id="${i.id}">★必選</a> <a href="#" data-gm="-1" data-id="${i.id}">✕排除</a> <a href="#" data-gm="0" data-id="${i.id}">還原</a></div></div>`).join("");
   $("grpgrid").querySelectorAll("img[data-big]").forEach((im) => (im.onclick = () => { $("bigimg").src = im.src; $("big").style.display = "flex"; }));
   $("grpgrid").querySelectorAll("a[data-gm]").forEach((a) => (a.onclick = async (ev) => {
