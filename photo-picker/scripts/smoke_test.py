@@ -9,8 +9,8 @@ Run from anywhere:
   # or, from photo-picker/:
   .venv\\Scripts\\python.exe scripts\\smoke_test.py
 
-Optional (stubs for later waves; default off):
-  --wave2-onnx-parity     Wave 2: ONNX vs PyTorch vit_l_14 cos>=0.999 (stub / skip if no models)
+Optional (default off):
+  --wave2-onnx-parity     Wave 2: ONNX vs PyTorch vit_l_14 embedding cos>=0.999 (real gate)
   --wave4-livephoto-pools Wave 4: HEIC+MOV Live Photo separate pools (fixture flag only for now)
 """
 from __future__ import annotations
@@ -85,6 +85,7 @@ def _cfg(tmp: Path) -> dict:
             "enabled": True,
             "model": "vit_l_14",
             "runtime": "pytorch",
+            "onnx_parity_min_cos": 0.999,
             "threads": 2,
             "batch": 4,
             "weight": 0.6,
@@ -399,9 +400,86 @@ def test_singleton_skip(cfg: dict, fixtures: Path, timings: dict) -> None:
     conn.close()
 
 
-def opt_wave2_onnx_parity(cfg: dict) -> None:
+def opt_wave2_onnx_parity(cfg: dict, fixtures: Path) -> None:
+    """Real Wave 2 gate: same images, PyTorch vs ONNX vit_l_14 embeddings cos >= 0.999.
+
+    Reuses local CLIP/ONNX weights under photo-picker/data/cache/models when present
+    (does not touch production SQLite / NAS). If missing, exports ONNX into that models dir.
+    """
     print("\n[opt] Wave2 ONNX vs PyTorch vit_l_14 cos>=0.999")
-    print("  SKIP  not implemented in Wave 1 (flag reserved). Require aesthetic.runtime parity gate later.")
+    from picker.aesthetic import Aesthetic, compare_runtime_embeddings
+
+    models_dir = ROOT / "data" / "cache" / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    cfg = {
+        **cfg,
+        "models_dir": str(models_dir),
+        "aesthetic": {
+            **cfg.get("aesthetic", {}),
+            "model": "vit_l_14",
+            "runtime": "pytorch",
+            "onnx_parity_min_cos": float(cfg.get("aesthetic", {}).get("onnx_parity_min_cos", 0.999)),
+        },
+    }
+
+    # Distinct solid-color JPEGs (and one patterned) for a stable mini set
+    paths: list[str] = []
+    for i, color in enumerate([(210, 40, 40), (40, 180, 60), (40, 60, 200), (200, 180, 40)]):
+        p = fixtures / "wave2" / f"parity_{i}.jpg"
+        _make_jpeg(p, color, size=(640, 480))
+        paths.append(str(p))
+    # Non-uniform pattern
+    p_pat = fixtures / "wave2" / "parity_pattern.jpg"
+    p_pat.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.new("RGB", (640, 480), (20, 20, 20))
+    px = img.load()
+    for y in range(480):
+        for x in range(640):
+            px[x, y] = ((x * 3) % 256, (y * 5) % 256, (x + y) % 256)
+    img.save(p_pat, "JPEG", quality=90)
+    paths.append(str(p_pat))
+
+    aes_pt = Aesthetic({**cfg, "aesthetic": {**cfg["aesthetic"], "runtime": "pytorch"}}, allow_fallback=False)
+    if aes_pt.runtime != "pytorch" or aes_pt.name != "vit_l_14":
+        raise Fail(f"pytorch path unexpected: runtime={aes_pt.runtime} name={aes_pt.name}")
+    _ok("runtime pytorch path", aes_pt.name)
+
+    aes_ox = Aesthetic({**cfg, "aesthetic": {**cfg["aesthetic"], "runtime": "onnx"}}, allow_fallback=False)
+    if aes_ox.runtime != "onnx" or aes_ox.name != "vit_l_14":
+        raise Fail(f"onnx path unexpected: runtime={aes_ox.runtime} name={aes_ox.name}")
+    _ok("runtime onnx path", f"name={aes_ox.name} (aes_model unchanged)")
+
+    t0 = time.perf_counter()
+    result = compare_runtime_embeddings(cfg, paths)
+    elapsed = time.perf_counter() - t0
+    detail = f"min_cos={result['min_cos']:.6f} mean={result['mean_cos']:.6f} n={result['n']} ({elapsed:.1f}s)"
+    if not result["passed"]:
+        for row in result["per_image"]:
+            print(f"    cos={row['cos']}  {row['path']}")
+        raise Fail(f"ONNX parity gate FAILED ({detail}; need >= {result['min_required']})")
+    _ok("ONNX parity gate", detail)
+
+    # One-key fallback: onnx init failure → pytorch (aes_model name unchanged)
+    from picker import aesthetic as aes_mod
+
+    real_init = aes_mod.Aesthetic._init_onnx
+
+    def _boom(self):
+        raise RuntimeError("forced onnx failure for fallback test")
+
+    aes_mod.Aesthetic._init_onnx = _boom  # type: ignore[assignment]
+    try:
+        aes_fb = Aesthetic(
+            {**cfg, "aesthetic": {**cfg["aesthetic"], "runtime": "onnx", "model": "vit_l_14"}},
+            allow_fallback=True,
+        )
+    finally:
+        aes_mod.Aesthetic._init_onnx = real_init  # type: ignore[assignment]
+    if aes_fb.runtime != "pytorch" or not aes_fb.fallback_reason:
+        raise Fail(f"expected pytorch fallback, got runtime={aes_fb.runtime} reason={aes_fb.fallback_reason!r}")
+    if aes_fb.name != "vit_l_14":
+        raise Fail(f"fallback must keep vit_l_14, got {aes_fb.name}")
+    _ok("one-key fallback to pytorch", aes_fb.fallback_reason[:120])
 
 
 def opt_wave4_livephoto_pools(fixtures: Path) -> None:
@@ -442,7 +520,7 @@ def print_baseline(timings: dict) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="photo-picker Phase 0 smoke + baseline")
-    ap.add_argument("--wave2-onnx-parity", action="store_true", help="optional Wave2 parity stub")
+    ap.add_argument("--wave2-onnx-parity", action="store_true", help="Wave2 ONNX vs PyTorch vit_l_14 parity gate")
     ap.add_argument("--wave4-livephoto-pools", action="store_true", help="optional Wave4 Live Photo fixture stub")
     ap.add_argument("--keep-tmp", action="store_true", help="print temp dir and do not delete")
     args = ap.parse_args()
@@ -464,7 +542,7 @@ def main() -> int:
         test_incremental_fp_reuse(cfg, fixtures, timings)
         test_singleton_skip(cfg, fixtures, timings)
         if args.wave2_onnx_parity:
-            opt_wave2_onnx_parity(cfg)
+            opt_wave2_onnx_parity(cfg, fixtures)
         if args.wave4_livephoto_pools:
             opt_wave4_livephoto_pools(fixtures)
         print_baseline(timings)
