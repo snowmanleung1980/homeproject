@@ -29,15 +29,28 @@ grouping:
   window_sec: 180      # 只比較拍攝時間相差在此秒數內的照片
   max_span_sec: 300    # 單一組的總時間跨度上限, 避免一長串連續場景被連成一大組
 
+# 媒體類型 (影片預設關閉; 開啟後索引仍只做 byte fp, 視覺特徵只在 prep)
+media:
+  include_video: false
+  video_ext: [".mp4", ".mov", ".m4v", ".mkv", ".avi"]
+  video_sample_positions: [0.1, 0.5, 0.9]   # prep only；不進 identity fp
+  video_prep_frames: 3
+  video_thumb_at: 0.5
+  prefer_embedded_preview: true             # RAW/HEIC prep 優先內嵌 JPEG
+
 # Prep / 去重加速 (Wave 1)
 prep:
   write_batch: 48
   reuse_files_fp: true
   leader_follower: true
+  faces: true
 
 dup:
   l0_before_prep: true
   singleton_skip_clip: true
+  separate_media_pools: true                # Live Photo：照片/影片分池
+  global_phash: false                       # 預設關
+  global_phash_hamming: 2
 
 # CLIP 美學評分 (本機 CPU, 離線)。鎖定 vit_l_14；禁止以 vit_b_32 當主速度槓桿
 aesthetic:
