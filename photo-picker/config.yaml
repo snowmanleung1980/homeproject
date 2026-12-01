@@ -1,0 +1,61 @@
+cache_dir: data/cache
+output_dir: data/output
+db_path: data/db/photos.sqlite
+
+thumb_size: 768        # 縮圖長邊 (px)
+thumb_quality: 85
+workers: 4             # 縮圖/分析並行數 (NAS 慢可調低)
+low_priority: true     # 程式用低於標準優先權, 不拖慢筆電
+
+# 粗篩門檻
+min_long_edge: 1000    # 原圖長邊小於此值淘汰 (截圖/縮小圖)
+blur_min: 30           # Laplacian 變異數低於此值視為模糊
+dark_max_mean: 30      # 平均亮度低於此值視為過暗
+bright_min_mean: 230   # 平均亮度高於此值視為過亮
+
+# 檔案指紋快取: 以檔案內容辨識, 搬家/複製/重掃都不用重算
+cache:
+  max_thumb_gb: 100    # 縮圖快取容量上限 (超過時刪最久沒用的縮圖; 分數與特徵不受影響)
+  missing_days: 30     # 檔案消失超過幾天, 就清掉它的快取
+  index_workers: 8     # 算指紋的並行數 (網路讀取, 可比 workers 大)
+  backup_keep: 7       # 資料庫備份保留份數
+
+# 相似照片 (連拍/短時間內拍很多張)
+dup_hamming: 6         # 沒有 CLIP 特徵時, 退回用 pHash: 距離 <= 此值視為相似
+grouping:
+  keep: 2              # 每個相似組最多保留幾張 (1 = 只留最好的)
+  sim: 0.90            # CLIP 相似度 >= 此值視為同組 (越低越容易被歸成同組、刪得越多)
+  near_dup: 0.97       # 保留第 2 張時, 與已留照片相似度必須 < 此值, 否則視為幾乎一樣不再保留
+  window_sec: 180      # 只比較拍攝時間相差在此秒數內的照片
+  max_span_sec: 300    # 單一組的總時間跨度上限, 避免一長串連續場景被連成一大組
+
+# Prep / 去重加速 (Wave 1)
+prep:
+  write_batch: 48
+  reuse_files_fp: true
+  leader_follower: true
+
+dup:
+  l0_before_prep: true
+  singleton_skip_clip: true
+
+# CLIP 美學評分 (本機 CPU, 離線)。鎖定 vit_l_14；禁止以 vit_b_32 當主速度槓桿
+aesthetic:
+  enabled: true
+  model: vit_l_14      # 鎖定 vit_l_14（Wave 2 才談 runtime/onnx）
+  runtime: pytorch     # pytorch | onnx（ONNX 僅 Wave 2，須過對齊閘門）
+  threads: 6           # 使用的 CPU 執行緒 (調低可讓筆電更順)
+  batch: 8
+  weight: 0.6          # 本機分數中美學佔的比例 (其餘為清晰度/曝光/人臉)
+  low: 4.0             # 美學分 <= low 視為 0 分
+  high: 7.0            # 美學分 >= high 視為 1 分
+
+lmstudio:
+  url: http://localhost:1234/v1
+  model: qwen2.5-vl-7b-instruct
+  timeout: 240
+  retry_wait: 30
+
+server:
+  host: 127.0.0.1
+  port: 8000

@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# photo-picker runtime data (app still uses these; not stored in the repo)
+photo-picker/data/
+photo-picker/cache/
+photo-picker/db/
+photo-picker/output/
+
+# PlatformIO build output
+**/.pio/
+
+# Dependencies and OS files
+node_modules/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Large media
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.psd
+*.zip
+
+# Old IAQ folder names are Windows junctions into iaq-report/
+/excel_db/
+/raw data processing/
+/export perset/
+
+# Export development scratch (kept on disk, not in the repo)
+iaq-report/export-perset/_export_test/
+iaq-report/export-perset/_export_test_run.ps1
+iaq-report/export-perset/*.backup-before-export.xlsm
+
+# Project List workbook holds client contact data; keep local / Gitea-only copies
+iaq-report/equipment/Project List.xlsm
+
+# Local temp scripts
+/_tmp_*.ps1

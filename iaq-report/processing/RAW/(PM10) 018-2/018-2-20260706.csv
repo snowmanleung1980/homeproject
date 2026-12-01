@@ -1,0 +1,152 @@
+TrakPro Version 5.0.0.24 ASCII Data File
+
+Instrument Name:,SidePak Aerosol Monitor
+Model Number:,AM520
+Serial Number:,5202403004
+Test Name:,Test 1
+Start Date:,07/06/2026
+Start Time:,10:11:13
+Duration (dd:hh:mm:ss):,00:00:05:00
+Log Interval (mm:ss):,05:00
+Number of points:,1
+Description:,
+
+Statistics Channel: ,Aerosol
+,Units:,mg/m³
+,Average:,0
+,Minimum:,0
+,Time of Minimum:,10:16:13
+,Date of Minimum:,07/06/2026
+,Maximum:,0
+,Time of Maximum:,10:16:13
+,Date of Maximum:,07/06/2026
+
+,TWA:,N/A
+
+Calibration Sensor: ,Aerosol
+,Cal factor:,1
+,Cal date:,04/24/2026
+,Cal name:,Factory
+
+Date,Time,Concentration
+MM/dd/yyyy,HH:mm:ss,mg/m³
+07/06/2026,10:16:13,0
+
+Instrument Name:,SidePak Aerosol Monitor
+Model Number:,AM520
+Serial Number:,5202403004
+Test Name:,Test 2
+Start Date:,07/06/2026
+Start Time:,10:18:16
+Duration (dd:hh:mm:ss):,00:00:45:00
+Log Interval (mm:ss):,05:00
+Number of points:,9
+Description:,
+
+Statistics Channel: ,Aerosol
+,Units:,mg/m³
+,Average:,0.002
+,Minimum:,0.001
+,Time of Minimum:,10:43:16
+,Date of Minimum:,07/06/2026
+,Maximum:,0.005
+,Time of Maximum:,11:03:16
+,Date of Maximum:,07/06/2026
+
+,TWA:,0
+
+Calibration Sensor: ,Aerosol
+,Cal factor:,1
+,Cal date:,07/06/2026
+,Cal name:,Factory
+
+Date,Time,Concentration
+MM/dd/yyyy,HH:mm:ss,mg/m³
+07/06/2026,10:23:16,0.002
+07/06/2026,10:28:16,0.002
+07/06/2026,10:33:16,0.002
+07/06/2026,10:38:16,0.002
+07/06/2026,10:43:16,0.001
+07/06/2026,10:48:16,0.002
+07/06/2026,10:53:16,0.002
+07/06/2026,10:58:16,0.002
+07/06/2026,11:03:16,0.005
+
+Instrument Name:,SidePak Aerosol Monitor
+Model Number:,AM520
+Serial Number:,5202403004
+Test Name:,Test 3
+Start Date:,07/06/2026
+Start Time:,11:35:30
+Duration (dd:hh:mm:ss):,00:00:10:00
+Log Interval (mm:ss):,05:00
+Number of points:,2
+Description:,
+
+Statistics Channel: ,Aerosol
+,Units:,mg/m³
+,Average:,0.006
+,Minimum:,0.005
+,Time of Minimum:,11:45:30
+,Date of Minimum:,07/06/2026
+,Maximum:,0.008
+,Time of Maximum:,11:40:30
+,Date of Maximum:,07/06/2026
+
+,TWA:,N/A
+
+Calibration Sensor: ,Aerosol
+,Cal factor:,1
+,Cal date:,07/06/2026
+,Cal name:,Factory
+
+Date,Time,Concentration
+MM/dd/yyyy,HH:mm:ss,mg/m³
+07/06/2026,11:40:30,0.008
+07/06/2026,11:45:30,0.005
+
+Instrument Name:,SidePak Aerosol Monitor
+Model Number:,AM520
+Serial Number:,5202403004
+Test Name:,Test 4
+Start Date:,07/06/2026
+Start Time:,12:05:54
+Duration (dd:hh:mm:ss):,00:01:10:00
+Log Interval (mm:ss):,05:00
+Number of points:,14
+Description:,
+
+Statistics Channel: ,Aerosol
+,Units:,mg/m³
+,Average:,0.014
+,Minimum:,0.005
+,Time of Minimum:,12:40:54
+,Date of Minimum:,07/06/2026
+,Maximum:,0.03
+,Time of Maximum:,12:20:54
+,Date of Maximum:,07/06/2026
+
+,TWA:,0.002
+
+Calibration Sensor: ,Aerosol
+,Cal factor:,1
+,Cal date:,07/06/2026
+,Cal name:,Factory
+
+Date,Time,Concentration
+MM/dd/yyyy,HH:mm:ss,mg/m³
+07/06/2026,12:10:54,0.025
+07/06/2026,12:15:54,0.014
+07/06/2026,12:20:54,0.03
+07/06/2026,12:25:54,0.012
+07/06/2026,12:30:54,0.013
+07/06/2026,12:35:54,0.005
+07/06/2026,12:40:54,0.005
+07/06/2026,12:45:54,0.01
+07/06/2026,12:50:54,0.009
+07/06/2026,12:55:54,0.006
+07/06/2026,13:00:54,0.009
+07/06/2026,13:05:54,0.014
+07/06/2026,13:10:54,0.019
+07/06/2026,13:15:54,0.023
+

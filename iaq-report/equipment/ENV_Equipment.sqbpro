@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="UTF-8"?><sqlb_project><db path="ENV_Equipment.db" readonly="0" foreign_keys="1" case_sensitive_like="0" temp_store="0" wal_autocheckpoint="1000" synchronous="2"/><attached/><window><main_tabs open="structure browser pragmas query" current="3"/></window><tab_structure><column_width id="0" width="300"/><column_width id="1" width="0"/><column_width id="2" width="100"/><column_width id="3" width="7974"/><column_width id="4" width="0"/><expanded_item id="0" parent="1"/><expanded_item id="1" parent="1"/><expanded_item id="2" parent="1"/><expanded_item id="3" parent="1"/></tab_structure><tab_browse><table title="calibration_history" custom_title="0" dock_id="1" table="4,19:maincalibration_history"/><dock_state state="000000ff00000000fd00000001000000020000000000000000fc0100000001fb000000160064006f0063006b00420072006f00770073006500310100000000ffffffff0000011f00ffffff000000000000000000000004000000040000000800000008fc00000000"/><default_encoding codec=""/><browse_table_settings/></tab_browse><tab_sql><sql name="SQL 1*">PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
+
+/* =========================================================
+   1. Equipment master table
+   ========================================================= */
+
+CREATE TABLE IF NOT EXISTS equipment (
+    equipment_no TEXT PRIMARY KEY NOT NULL,
+
+    department TEXT,
+    equipment_description TEXT,
+    manufacturer TEXT,
+    type_model TEXT,
+    serial_number TEXT,
+
+    current_condition TEXT,
+    application_of_use TEXT,
+    current_location TEXT,
+
+    full_calibration_interval_months INTEGER,
+    point_calibration_interval_months INTEGER,
+    calibration_method TEXT,
+    resolution TEXT,
+
+    maintenance_details TEXT,
+
+    full_calibration_date TEXT,
+    next_full_calibration_date TEXT,
+    point_calibration_date TEXT,
+    next_point_calibration_date TEXT,
+
+    overdue_status TEXT,
+    remark TEXT,
+
+    calibration_record_form TEXT,
+    sgs_equipment TEXT,
+    hoklas_report TEXT,
+    statement_of_conformity TEXT,
+
+    supplier_name TEXT,
+    purchase_number TEXT,
+    purchase_date TEXT,
+    purchase_cost REAL,
+    purchase_cost_original TEXT,
+
+    received_condition TEXT,
+    date_received TEXT,
+    date_in_service TEXT,
+
+    tag_number TEXT,
+
+    record_status TEXT NOT NULL DEFAULT 'ACTIVE',
+    source_sheet TEXT,
+    source_row INTEGER,
+
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+
+/* =========================================================
+   2. Calibration requirements
+   One equipment can have Requirement 1, 2 and 3
+   ========================================================= */
+
+CREATE TABLE IF NOT EXISTS calibration_requirement (
+    requirement_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    equipment_no TEXT NOT NULL,
+    requirement_sequence INTEGER NOT NULL,
+
+    calibration_requirement TEXT,
+    calibration_interval TEXT,
+    calibration_by TEXT,
+
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    UNIQUE (equipment_no, requirement_sequence),
+
+    FOREIGN KEY (equipment_no)
+        REFERENCES equipment(equipment_no)
+        ON UPDATE CASCADE
+        ON DELETE CASCADE
+);
+
+
+/* =========================================================
+   3. Calibration history
+   For future calibration records
+   ========================================================= */
+
+CREATE TABLE IF NOT EXISTS calibration_history (
+    calibration_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    equipment_no TEXT NOT NULL,
+
+    calibration_type TEXT NOT NULL,
+    calibration_date TEXT,
+    next_due_date TEXT,
+
+    calibrated_by TEXT,
+    calibration_company TEXT,
+    certificate_number TEXT,
+    certificate_path TEXT,
+
+    hoklas_report TEXT,
+    statement_of_conformity TEXT,
+
+    result TEXT,
+    remark TEXT,
+
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    FOREIGN KEY (equipment_no)
+        REFERENCES equipment(equipment_no)
+        ON UPDATE CASCADE
+        ON DELETE RESTRICT
+);
+
+
+/* =========================================================
+   4. Import log
+   ========================================================= */
+
+CREATE TABLE IF NOT EXISTS import_log (
+    import_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbook_name TEXT,
+    database_path TEXT,
+    import_started_at TEXT,
+    import_completed_at TEXT,
+
+    records_processed INTEGER DEFAULT 0,
+    records_failed INTEGER DEFAULT 0,
+
+    imported_by TEXT,
+    result TEXT,
+    error_message TEXT
+);
+
+
+/* =========================================================
+   5. Useful indexes
+   ========================================================= */
+
+CREATE INDEX IF NOT EXISTS idx_equipment_status
+ON equipment(record_status);
+
+CREATE INDEX IF NOT EXISTS idx_equipment_condition
+ON equipment(current_condition);
+
+CREATE INDEX IF NOT EXISTS idx_equipment_location
+ON equipment(current_location);
+
+CREATE INDEX IF NOT EXISTS idx_equipment_serial
+ON equipment(serial_number);
+
+CREATE INDEX IF NOT EXISTS idx_equipment_full_due
+ON equipment(next_full_calibration_date);
+
+CREATE INDEX IF NOT EXISTS idx_equipment_point_due
+ON equipment(next_point_calibration_date);
+
+CREATE INDEX IF NOT EXISTS idx_calibration_equipment
+ON calibration_history(equipment_no);
+
+CREATE INDEX IF NOT EXISTS idx_calibration_next_due
+ON calibration_history(next_due_date);
+
+
+/* =========================================================
+   6. Calibration due view
+   ========================================================= */
+
+CREATE VIEW IF NOT EXISTS vw_calibration_due AS
+
+SELECT
+    equipment_no,
+    equipment_description,
+    manufacturer,
+    type_model,
+    serial_number,
+    current_condition,
+    current_location,
+    'FULL' AS calibration_type,
+    next_full_calibration_date AS due_date,
+
+    CASE
+        WHEN next_full_calibration_date IS NULL THEN 'NO DATE'
+        WHEN date(next_full_calibration_date) &lt; date('now') THEN 'OVERDUE'
+        WHEN date(next_full_calibration_date)
+             &lt;= date('now', '+30 days') THEN 'DUE WITHIN 30 DAYS'
+        WHEN date(next_full_calibration_date)
+             &lt;= date('now', '+60 days') THEN 'DUE WITHIN 60 DAYS'
+        ELSE 'VALID'
+    END AS due_status
+
+FROM equipment
+
+WHERE record_status = 'ACTIVE'
+  AND next_full_calibration_date IS NOT NULL
+
+UNION ALL
+
+SELECT
+    equipment_no,
+    equipment_description,
+    manufacturer,
+    type_model,
+    serial_number,
+    current_condition,
+    current_location,
+    'POINT CHECK' AS calibration_type,
+    next_point_calibration_date AS due_date,
+
+    CASE
+        WHEN next_point_calibration_date IS NULL THEN 'NO DATE'
+        WHEN date(next_point_calibration_date) &lt; date('now') THEN 'OVERDUE'
+        WHEN date(next_point_calibration_date)
+             &lt;= date('now', '+30 days') THEN 'DUE WITHIN 30 DAYS'
+        WHEN date(next_point_calibration_date)
+             &lt;= date('now', '+60 days') THEN 'DUE WITHIN 60 DAYS'
+        ELSE 'VALID'
+    END AS due_status
+
+FROM equipment
+
+WHERE record_status = 'ACTIVE'
+  AND next_point_calibration_date IS NOT NULL;
+
+
+/* =========================================================
+   7. Active equipment view
+   ========================================================= */
+
+CREATE VIEW IF NOT EXISTS vw_active_equipment AS
+SELECT *
+FROM equipment
+WHERE record_status = 'ACTIVE';
+
+
+/* =========================================================
+   8. Suspended equipment view
+   ========================================================= */
+
+CREATE VIEW IF NOT EXISTS vw_suspended_equipment AS
+SELECT *
+FROM equipment
+WHERE record_status = 'SUSPENDED';</sql><current_tab id="0"/></tab_sql></sqlb_project>
