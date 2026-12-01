@@ -452,7 +452,11 @@ class Runner:
         except Exception as e:  # noqa: BLE001
             self.message = f"CLIP 載入失敗, 略過美學評分: {type(e).__name__}: {e}"[:200]
             return
-        self.stage = f"CLIP 美學評分 ({self._aes.name})"
+        runtime = getattr(self._aes, "runtime", "pytorch")
+        fb = getattr(self._aes, "fallback_reason", None)
+        self.stage = f"CLIP 美學評分 ({self._aes.name}/{runtime})"
+        if fb:
+            self.message = f"CLIP runtime 回退 pytorch: {fb}"[:200]
         while True:
             self._checkpoint()
             rows = conn.execute(

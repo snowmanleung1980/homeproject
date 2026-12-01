@@ -11,4 +11,9 @@ httpx
 pyyaml
 # CLIP 美學評分 (CPU 版 torch 請用: pip install torch --index-url https://download.pytorch.org/whl/cpu)
 torch
+torchvision
 open_clip_torch
+# Wave 2: 同 vit_l_14 的 ONNX Runtime 路徑（首次 onnx 會從 open_clip 匯出 visual.onnx）
+onnxruntime
+# 匯出 ONNX 時需要（runtime=onnx 且尚無 .onnx 檔）；平常推理可不裝
+onnx
