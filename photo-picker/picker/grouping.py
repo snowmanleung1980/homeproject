@@ -2,6 +2,7 @@
 相似度優先用 CLIP 特徵 (餘弦相似度), 沒有特徵時退回 pHash。
 
 Live Photo 防護: separate_media_pools 時照片池與影片池分別 union-find, 禁止跨池合併。
+可選 dup.global_phash: 各池內跨時間窗以代表 pHash Hamming ≤ N 合併（預設關；不加大 window_sec）。
 """
 import math
 
@@ -20,16 +21,40 @@ def blob_to_emb(b):
     return np.frombuffer(b, dtype=np.float16).astype(np.float32)
 
 
+def _hamming(a: dict, b: dict) -> int | None:
+    """pHash Hamming；任一方缺 phash 則回傳 None（不可合併）。"""
+    if not a.get("has_phash") or not b.get("has_phash"):
+        return None
+    return bin(a["h"] ^ b["h"]).count("1")
+
+
 def _sim(a: dict, b: dict, ham_thr: int):
     """回傳 (相似度 0~1)。無特徵時用 pHash: 距離<=門檻 視為 1.0, 否則 0.0。"""
     if a["emb"] is not None and b["emb"] is not None:
         return float(a["emb"] @ b["emb"])
-    return 1.0 if bin(a["h"] ^ b["h"]).count("1") <= ham_thr else 0.0
+    dist = _hamming(a, b)
+    if dist is None:
+        return 0.0
+    return 1.0 if dist <= ham_thr else 0.0
 
 
-def group_items(items: list[dict], sim_thr: float, near_dup: float, keep: int, window: float, max_span: float, ham_thr: int):
-    """items 需依 ts 排序, 每筆含 id/ts/h/emb/score。
-    回傳 (groups: list[list[item]] 組內依分數由高到低, kept: set[id])。"""
+def group_items(
+    items: list[dict],
+    sim_thr: float,
+    near_dup: float,
+    keep: int,
+    window: float,
+    max_span: float,
+    ham_thr: int,
+    global_phash: bool = False,
+    global_ham: int = 2,
+):
+    """items 需依 ts 排序, 每筆含 id/ts/h/emb/score（可選 has_phash）。
+    回傳 (groups: list[list[item]] 組內依分數由高到低, kept: set[id], global_merges: int)。
+
+    global_phash: 在時間窗 union-find 之後，同池內再以 pHash Hamming ≤ global_ham
+    做跨時間合併（忽略 window_sec / max_span）。不跨媒體池。
+    """
     n = len(items)
     parent = list(range(n))
     lo = [it["ts"] for it in items]
@@ -51,6 +76,25 @@ def group_items(items: list[dict], sim_thr: float, near_dup: float, keep: int, w
                     lo[ri], hi[ri] = min(lo[ri], lo[rj]), max(hi[ri], hi[rj])
             j -= 1
 
+    global_merges = 0
+    if global_phash and global_ham >= 0:
+        # 跨年壓縮副本等：只看代表 pHash，不靠加大 window_sec
+        for i in range(n):
+            if not items[i].get("has_phash"):
+                continue
+            for j in range(i):
+                if not items[j].get("has_phash"):
+                    continue
+                dist = _hamming(items[i], items[j])
+                if dist is None or dist > global_ham:
+                    continue
+                ri, rj = find(i), find(j)
+                if ri == rj:
+                    continue
+                parent[rj] = ri
+                lo[ri], hi[ri] = min(lo[ri], lo[rj]), max(hi[ri], hi[rj])
+                global_merges += 1
+
     buckets: dict[int, list[dict]] = {}
     for i in range(n):
         buckets.setdefault(find(i), []).append(items[i])
@@ -67,7 +111,7 @@ def group_items(items: list[dict], sim_thr: float, near_dup: float, keep: int, w
                 chosen.append(m)
         kept.update(c["id"] for c in chosen)
         groups.append(members)
-    return groups, kept
+    return groups, kept, global_merges
 
 
 def _split_media_pools(items: list[dict], cfg: dict) -> list[list[dict]]:
@@ -112,6 +156,7 @@ def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) 
             "path": r["path"],
             "ts": r["ts"] or 0,
             "h": int(r["phash"], 16) if r["phash"] else 0,
+            "has_phash": bool(r["phash"]),
             "emb": blob_to_emb(r["emb"]),
             "score": r["local_score"],
         }
@@ -121,16 +166,31 @@ def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) 
     ham_thr = int(cfg.get("dup_hamming", 6))
     near_dup = float(g.get("near_dup", 0.97))
     max_span = float(g.get("max_span_sec", 300))
+    dup_cfg = cfg.get("dup", {}) or {}
+    use_global_phash = bool(dup_cfg.get("global_phash", False))
+    global_ham = int(dup_cfg.get("global_phash_hamming", 2))
     groups: list[list[dict]] = []
     kept: set = set()
+    global_merges = 0
     for pool in _split_media_pools(items, cfg):
         if not pool:
             continue
         # 各池內依 ts 排序 (SQL 已大致排好; 分池後再確保)
         pool = sorted(pool, key=lambda it: (it["ts"], it["id"]))
-        g_pool, k_pool = group_items(pool, float(sim), near_dup, int(keep), float(window), max_span, ham_thr)
+        g_pool, k_pool, g_merges = group_items(
+            pool,
+            float(sim),
+            near_dup,
+            int(keep),
+            float(window),
+            max_span,
+            ham_thr,
+            global_phash=use_global_phash,
+            global_ham=global_ham,
+        )
         groups.extend(g_pool)
         kept.update(k_pool)
+        global_merges += g_merges
 
     drops, grp_map = [], []
     for members in groups:
@@ -184,4 +244,7 @@ def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) 
         "pools": 2 if (cfg.get("dup", {}).get("separate_media_pools", True) and n_photo and n_video) else 1,
         "n_photo": n_photo,
         "n_video": n_video,
+        "global_phash": use_global_phash,
+        "global_phash_hamming": global_ham,
+        "global_phash_merges": global_merges,
     }

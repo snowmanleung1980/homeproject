@@ -12,6 +12,8 @@ Run from anywhere:
 Optional (default off):
   --wave2-onnx-parity     Wave 2: ONNX vs PyTorch vit_l_14 embedding cos>=0.999 (real gate)
   --wave4-livephoto-pools Wave 4: Live Photo separate pools + video byte-fp / prep fixture checks
+
+Phase 0 always includes dup.global_phash (default off; Hamming ≤ 2 across windows when on).
 """
 from __future__ import annotations
 
@@ -33,7 +35,7 @@ from PIL import Image  # noqa: E402
 
 from picker import cache  # noqa: E402
 from picker import db as dbm  # noqa: E402
-from picker.grouping import apply_grouping  # noqa: E402
+from picker.grouping import apply_grouping, group_items  # noqa: E402
 from picker.runner import Runner  # noqa: E402
 
 
@@ -516,6 +518,159 @@ def _make_tiny_avi(path: Path, n_frames: int = 12, size=(320, 240)) -> None:
         w.release()
 
 
+def test_global_phash(cfg: dict, fixtures: Path) -> None:
+    """dup.global_phash: default off; when on, pool-local Hamming ≤ 2 across years (no window widen)."""
+    print("\n[4] Global pHash (cross-window)")
+    # Config contract: window stays 180; global_phash default false; ham threshold 2
+    if int(cfg["grouping"]["window_sec"]) != 180:
+        raise Fail(f"window_sec must stay 180 (got {cfg['grouping']['window_sec']})")
+    if cfg["dup"].get("global_phash", False):
+        raise Fail("dup.global_phash must default false in smoke cfg")
+    if int(cfg["dup"].get("global_phash_hamming", -1)) != 2:
+        raise Fail(f"global_phash_hamming must be 2, got {cfg['dup'].get('global_phash_hamming')}")
+    _ok("config: global_phash off, ham=2, window_sec=180")
+
+    # Unit: Hamming 1 merges; Hamming 3 does not (ignore window/max_span)
+    far = 400 * 24 * 3600  # ~400 days apart — well beyond window/max_span
+    base_items = [
+        {"id": 1, "ts": 1_000_000.0, "h": int("aaaaaaaaaaaaaaaa", 16), "has_phash": True, "emb": None, "score": 0.9},
+        {"id": 2, "ts": 1_000_000.0 + far, "h": int("aaaaaaaaaaaaaaa8", 16), "has_phash": True, "emb": None, "score": 0.5},  # ham=1
+        {"id": 3, "ts": 2_000_000.0, "h": int("ffffffffffffffff", 16), "has_phash": True, "emb": None, "score": 0.8},
+        {"id": 4, "ts": 2_000_000.0 + far, "h": int("fffffffffffffffe", 16), "has_phash": True, "emb": None, "score": 0.4},  # ham=1
+    ]
+    # Confirm bit distances (a→8 is 1 bit; f→e is 1 bit)
+    d12 = bin(base_items[0]["h"] ^ base_items[1]["h"]).count("1")
+    d34 = bin(base_items[2]["h"] ^ base_items[3]["h"]).count("1")
+    if d12 != 1 or d34 != 1:
+        raise Fail(f"fixture Hamming setup wrong: d12={d12} d34={d34}")
+    ham3_a = int("0000000000000000", 16)
+    ham3_b = int("0000000000000007", 16)  # bits 0,1,2 → Hamming 3
+    if bin(ham3_a ^ ham3_b).count("1") != 3:
+        raise Fail("ham3 fixture broken")
+
+    g_off, k_off, m_off = group_items(
+        list(base_items), 0.9, 0.97, 1, 180.0, 300.0, 6, global_phash=False, global_ham=2
+    )
+    if m_off != 0 or len(g_off) != 4 or len(k_off) != 4:
+        raise Fail(f"global_phash=false must not cross-merge: groups={len(g_off)} kept={k_off} merges={m_off}")
+    _ok("global_phash=false leaves far copies separate", f"groups={len(g_off)}")
+
+    g_on, k_on, m_on = group_items(
+        list(base_items), 0.9, 0.97, 1, 180.0, 300.0, 6, global_phash=True, global_ham=2
+    )
+    if m_on < 2 or len(g_on) != 2 or len(k_on) != 2:
+        raise Fail(f"global_phash=true ham≤2 should merge 2 pairs: groups={len(g_on)} kept={k_on} merges={m_on}")
+    if 1 not in k_on or 3 not in k_on:
+        raise Fail(f"higher-score ids should be kept: {k_on}")
+    _ok("global_phash=true merges Hamming≤2 across years", f"groups={len(g_on)} merges={m_on}")
+
+    g3, k3, m3 = group_items(
+        [
+            {"id": 10, "ts": 0.0, "h": ham3_a, "has_phash": True, "emb": None, "score": 1.0},
+            {"id": 11, "ts": far, "h": ham3_b, "has_phash": True, "emb": None, "score": 0.1},
+        ],
+        0.9,
+        0.97,
+        1,
+        180.0,
+        300.0,
+        6,
+        global_phash=True,
+        global_ham=2,
+    )
+    if m3 != 0 or len(g3) != 2:
+        raise Fail(f"Hamming 3 must NOT merge at thr=2: groups={len(g3)} merges={m3}")
+    _ok("Hamming 3 stays separate at global_ham=2")
+
+    # DB path: default off vs on; pools still separate with global on
+    dbm.init_db(cfg["db_path"])
+    conn = dbm.connect(cfg["db_path"])
+    root = fixtures / "global_phash"
+    root.mkdir(parents=True, exist_ok=True)
+    p_old = root / "old.jpg"
+    p_new = root / "new.jpg"
+    p_heic = root / "IMG_GP.HEIC"
+    p_mov = root / "IMG_GP.MOV"
+    _make_jpeg(p_old, (10, 20, 30))
+    _make_jpeg(p_new, (10, 20, 30))
+    _copy_bytes(p_old, p_heic)
+    p_mov.write_bytes(b"mov-gp-" + os.urandom(32))
+    base_ts = 1_600_000_000.0
+    ph = "aaaaaaaaaaaaaaaa"
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO batches(name,folders,sample_n,b_ratio,a_ratio,model,scan_done) VALUES (?,?,?,?,?,?,1)",
+            ("global-phash", json.dumps([str(root)]), 0, 1.0, 0.2, None),
+        )
+        bid = cur.lastrowid
+        for p, ts, score in (
+            (p_old, base_ts, 0.95),
+            (p_new, base_ts + far, 0.40),
+            (p_heic, base_ts + 10, 0.70),
+            (p_mov, base_ts + far + 10, 0.60),
+        ):
+            st = p.stat()
+            conn.execute(
+                """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,tech_score,local_score,
+                   phash,blur,brightness,faces,orig_long,width,height,emb,aesthetic)
+                   VALUES (?,?,?,?,NULL,'prepped',?,?,?,?, ?, 100, 120, 0, 1280, 1280, 960, NULL, 5.0)""",
+                (bid, str(p), st.st_size, st.st_mtime, cache.safe_fingerprint(str(p)), ts, score, score, ph),
+            )
+
+    r_off = apply_grouping(conn, bid, cfg)
+    rows_off = {
+        Path(r["path"]).name: dict(r)
+        for r in conn.execute("SELECT path,dup_of,grp FROM photos WHERE batch_id=?", (bid,))
+    }
+    if rows_off["new.jpg"]["dup_of"] is not None or rows_off["old.jpg"]["dup_of"] is not None:
+        raise Fail(f"default global_phash=false must not drop far jpg pair: {rows_off}")
+    if r_off.get("global_phash") is not False or r_off.get("global_phash_merges", -1) != 0:
+        raise Fail(f"apply_grouping stats wrong when off: {r_off}")
+    _ok("apply_grouping default leaves year-apart JPGs", f"groups={r_off['groups']}")
+
+    with conn:
+        conn.execute(
+            "UPDATE photos SET dup_of=NULL, grp=NULL, cand=0, status='prepped' WHERE batch_id=?",
+            (bid,),
+        )
+    cfg_on = {
+        **cfg,
+        "dup": {**cfg["dup"], "global_phash": True, "global_phash_hamming": 2, "separate_media_pools": True},
+        "grouping": {**cfg["grouping"], "window_sec": 180, "keep": 1},
+    }
+    r_on = apply_grouping(conn, bid, cfg_on)
+    rows_on = {
+        Path(r["path"]).name: dict(r)
+        for r in conn.execute("SELECT path,dup_of,grp FROM photos WHERE batch_id=?", (bid,))
+    }
+    if rows_on["new.jpg"]["dup_of"] is None:
+        raise Fail(f"global_phash=true should drop lower-score far JPG: {rows_on}")
+    if rows_on["old.jpg"]["dup_of"] is not None:
+        raise Fail(f"higher-score old.jpg should be kept: {rows_on}")
+    # Live Photo pools: same phash + global on must still not cross HEIC↔MOV
+    mov_dup = rows_on["IMG_GP.MOV"]["dup_of"]
+    if mov_dup is not None:
+        leader_path = conn.execute("SELECT path FROM photos WHERE id=?", (mov_dup,)).fetchone()["path"]
+        if Path(leader_path).suffix.lower() not in {".mp4", ".mov", ".m4v", ".mkv", ".avi"}:
+            raise Fail(f"MOV must not dup_of a photo under separate_media_pools: leader={leader_path}")
+    heic_dup = rows_on["IMG_GP.HEIC"]["dup_of"]
+    if heic_dup is not None:
+        leader_path = conn.execute("SELECT path FROM photos WHERE id=?", (heic_dup,)).fetchone()["path"]
+        if Path(leader_path).suffix.lower() in {".mp4", ".mov", ".m4v", ".mkv", ".avi"}:
+            raise Fail(f"HEIC must not dup_of a video: leader={leader_path}")
+    if int(cfg_on["grouping"]["window_sec"]) != 180:
+        raise Fail("window_sec must not be widened for global_phash")
+    if not r_on.get("global_phash") or r_on.get("global_phash_merges", 0) < 1:
+        raise Fail(f"expected global merges in stats: {r_on}")
+    if r_on.get("pools") != 2:
+        raise Fail(f"separate_media_pools must stay on: {r_on}")
+    _ok(
+        "global_phash=true merges far JPGs; pools intact; window unchanged",
+        f"dropped={r_on['dropped']} merges={r_on['global_phash_merges']} pools={r_on['pools']}",
+    )
+    conn.close()
+
+
 def opt_wave4_livephoto_pools(cfg: dict, fixtures: Path) -> None:
     """Wave 4: separate_media_pools + video byte-fp + video prep (hard frame cap / fail-skip)."""
     print("\n[opt] Wave4 Live Photo separate pools + video fixtures")
@@ -735,6 +890,7 @@ def main() -> int:
         test_l0_exact_dup(cfg, fixtures, timings)
         test_incremental_fp_reuse(cfg, fixtures, timings)
         test_singleton_skip(cfg, fixtures, timings)
+        test_global_phash(cfg, fixtures)
         if args.wave2_onnx_parity:
             opt_wave2_onnx_parity(cfg, fixtures)
         if args.wave4_livephoto_pools:

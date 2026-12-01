@@ -49,8 +49,8 @@ dup:
   l0_before_prep: true
   singleton_skip_clip: true
   separate_media_pools: true                # Live Photo：照片/影片分池
-  global_phash: false                       # 預設關
-  global_phash_hamming: 2
+  global_phash: false                       # 預設關；開則各媒體池內跨時間窗 pHash 合併（不加大 window_sec）
+  global_phash_hamming: 2                   # ≤2；僅 global_phash=true 時生效
 
 # CLIP 美學評分 (本機 CPU, 離線)。鎖定 vit_l_14；禁止以 vit_b_32 當主速度槓桿
 aesthetic:
