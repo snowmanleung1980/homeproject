@@ -7,11 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 from . import cache
 from . import db as dbm
 from .cachemgr import purge_missing, trim_thumbs
-from .imgio import is_hidden_dir, is_photo
+from .imgio import is_hidden_dir, is_media
 
 
-def _walk(root: str, job):
-    """遞迴列出照片。回傳 (清單, 錯誤數)。任何資料夾讀取失敗都算錯誤 (用來避免誤判檔案消失)。"""
+def _walk(root: str, job, cfg: dict | None = None):
+    """遞迴列出媒體。回傳 (清單, 錯誤數)。任何資料夾讀取失敗都算錯誤 (用來避免誤判檔案消失)。
+
+    僅列名 + DirEntry.stat(); **永不**解碼影格／OpenCV／寫縮圖。
+    """
     out, errors, stack = [], 0, [root]
     while stack:
         job.check()
@@ -23,7 +26,7 @@ def _walk(root: str, job):
                         if e.is_dir(follow_symlinks=False):
                             if not is_hidden_dir(e.name):
                                 stack.append(e.path)
-                        elif e.is_file() and is_photo(e.name) and not e.name.startswith("."):
+                        elif e.is_file() and is_media(e.name, cfg) and not e.name.startswith("."):
                             st = e.stat()
                             out.append((e.path, st.st_size, st.st_mtime))
                     except OSError:
@@ -48,9 +51,9 @@ def index_roots(job, cfg: dict, roots: list[str], force: bool = False):
             if not os.path.isdir(root):
                 notes.append(f"略過 {root}: 無法存取 (NAS 未連線?), 不影響既有資料")
                 continue
-            notes.append(_index_one(job, conn, root, force))
+            notes.append(_index_one(job, conn, cfg, root, force))
         job.progress(message=" | ".join(notes))
-        # 階段 2: 指紋
+        # 階段 2: 指紋 (照片與影片同一 byte-level fp; 不解碼)
         _fingerprint(job, conn, cfg, roots)
         n_purged = purge_missing(conn, cfg)
         trimmed = trim_thumbs(cfg)
@@ -61,9 +64,9 @@ def index_roots(job, cfg: dict, roots: list[str], force: bool = False):
         conn.close()
 
 
-def _index_one(job, conn, root: str, force: bool) -> str:
+def _index_one(job, conn, cfg: dict, root: str, force: bool) -> str:
     start = time.time()
-    found, errors = _walk(root, job)
+    found, errors = _walk(root, job, cfg)
     prefix = root.rstrip("\\/") + os.sep
     existing = {
         r["path"]: (r["size"], r["mtime"], r["fp"])

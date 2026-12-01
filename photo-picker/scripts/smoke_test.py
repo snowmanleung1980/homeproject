@@ -11,7 +11,7 @@ Run from anywhere:
 
 Optional (default off):
   --wave2-onnx-parity     Wave 2: ONNX vs PyTorch vit_l_14 embedding cos>=0.999 (real gate)
-  --wave4-livephoto-pools Wave 4: HEIC+MOV Live Photo separate pools (fixture flag only for now)
+  --wave4-livephoto-pools Wave 4: Live Photo separate pools + video byte-fp / prep fixture checks
 """
 from __future__ import annotations
 
@@ -79,8 +79,22 @@ def _cfg(tmp: Path) -> dict:
         "dup_hamming": 6,
         "cache": {"index_workers": 4, "max_thumb_gb": 1, "missing_days": 30, "backup_keep": 1},
         "grouping": {"keep": 2, "sim": 0.9, "near_dup": 0.97, "window_sec": 180, "max_span_sec": 300},
-        "prep": {"write_batch": 16, "reuse_files_fp": True, "leader_follower": True},
-        "dup": {"l0_before_prep": True, "singleton_skip_clip": True},
+        "media": {
+            "include_video": True,
+            "video_ext": [".mp4", ".mov", ".m4v", ".mkv", ".avi"],
+            "video_sample_positions": [0.1, 0.5, 0.9],
+            "video_prep_frames": 3,
+            "video_thumb_at": 0.5,
+            "prefer_embedded_preview": True,
+        },
+        "prep": {"write_batch": 16, "reuse_files_fp": True, "leader_follower": True, "faces": True},
+        "dup": {
+            "l0_before_prep": True,
+            "singleton_skip_clip": True,
+            "separate_media_pools": True,
+            "global_phash": False,
+            "global_phash_hamming": 2,
+        },
         "aesthetic": {
             "enabled": True,
             "model": "vit_l_14",
@@ -482,16 +496,192 @@ def opt_wave2_onnx_parity(cfg: dict, fixtures: Path) -> None:
     _ok("one-key fallback to pytorch", aes_fb.fallback_reason[:120])
 
 
-def opt_wave4_livephoto_pools(fixtures: Path) -> None:
-    print("\n[opt] Wave4 Live Photo separate pools (HEIC+MOV)")
-    # Create placeholder sidecar pair names only — do not decode video
-    heic = fixtures / "live" / "IMG_0001.HEIC"
-    mov = fixtures / "live" / "IMG_0001.MOV"
-    heic.parent.mkdir(parents=True, exist_ok=True)
-    heic.write_bytes(b"heic-placeholder")
-    mov.write_bytes(b"mov-placeholder")
-    print(f"  FIXTURE  {heic.name} + {mov.name} created (pools logic = Wave 4; not asserted yet)")
-    print("  SKIP  separate_media_pools not in Wave 1 scope")
+def _make_tiny_avi(path: Path, n_frames: int = 12, size=(320, 240)) -> None:
+    """Write a tiny AVI fixture via OpenCV (prep path only; indexer never opens it)."""
+    import cv2
+    import numpy as np
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fourcc = cv2.VideoWriter_fourcc(*"MJPG")
+    w = cv2.VideoWriter(str(path), fourcc, 5.0, size)
+    if not w.isOpened():
+        raise Fail(f"cannot open VideoWriter for {path}")
+    try:
+        for i in range(n_frames):
+            img = np.zeros((size[1], size[0], 3), dtype=np.uint8)
+            img[:, :] = (40 + i * 8, 80, 160)
+            cv2.putText(img, str(i), (40, 140), cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 2)
+            w.write(img)
+    finally:
+        w.release()
+
+
+def opt_wave4_livephoto_pools(cfg: dict, fixtures: Path) -> None:
+    """Wave 4: separate_media_pools + video byte-fp + video prep (hard frame cap / fail-skip)."""
+    print("\n[opt] Wave4 Live Photo separate pools + video fixtures")
+    import numpy as np
+
+    from picker.analyze import process_one
+    from picker.imgio import is_media, is_video, load_video_for_analysis
+
+    live = fixtures / "live"
+    live.mkdir(parents=True, exist_ok=True)
+    # Photo side: real JPEG with HEIC extension is not required for pool logic —
+    # grouping keys off path extension. Use a real JPEG bytes file named .HEIC for fs presence.
+    heic = live / "IMG_0001.HEIC"
+    mov = live / "IMG_0001.MOV"
+    _make_jpeg(heic.with_suffix(".jpg"), (90, 140, 200))
+    _copy_bytes(heic.with_suffix(".jpg"), heic)
+    # Distinct video bytes (not a decode in indexer)
+    mov.write_bytes(b"mov-placeholder-" + os.urandom(64))
+    _ok("Live Photo fixture names", f"{heic.name} + {mov.name}")
+
+    if not is_video(str(mov), cfg):
+        raise Fail("MOV should be classified as video")
+    if is_video(str(heic), cfg):
+        raise Fail("HEIC must stay photo")
+    cfg_off = {**cfg, "media": {**cfg["media"], "include_video": False}}
+    if is_media(str(mov), cfg_off):
+        raise Fail("include_video=false must exclude MOV from media walk")
+    if not is_media(str(mov), cfg):
+        raise Fail("include_video=true must include MOV")
+    _ok("is_media / is_video gates")
+
+    # Identity fp: video uses same blake2b head/mid/tail as photos (no OpenCV)
+    import cv2
+
+    opened = {"n": 0}
+    real_cap = cv2.VideoCapture
+
+    class _BoomCap:
+        def __init__(self, *a, **k):
+            opened["n"] += 1
+            raise Fail("indexer/fingerprint must NEVER open VideoCapture")
+
+    # Fingerprint path must not touch OpenCV
+    cv2.VideoCapture = _BoomCap  # type: ignore[assignment]
+    try:
+        fp_mov = cache.fingerprint(str(mov))
+        fp_heic = cache.fingerprint(str(heic))
+    finally:
+        cv2.VideoCapture = real_cap  # type: ignore[assignment]
+    if opened["n"] != 0:
+        raise Fail("fingerprint opened VideoCapture")
+    if not fp_mov or "-" not in fp_mov or fp_mov == fp_heic:
+        raise Fail(f"unexpected fps mov={fp_mov} heic={fp_heic}")
+    _ok("video identity fp = byte-level (no OpenCV)", fp_mov.split("-")[0] + "-…")
+
+    # separate_media_pools: identical emb + same ts must NOT cross-merge HEIC↔MOV
+    dbm.init_db(cfg["db_path"])
+    conn = dbm.connect(cfg["db_path"])
+    base_ts = time.time()
+    emb = np.ones(16, dtype=np.float32)
+    emb /= float(np.linalg.norm(emb))
+    blob = emb.astype(np.float16).tobytes()
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO batches(name,folders,sample_n,b_ratio,a_ratio,model,scan_done) VALUES (?,?,?,?,?,?,1)",
+            ("livephoto", json.dumps([str(live)]), 0, 1.0, 0.2, None),
+        )
+        bid = cur.lastrowid
+        for p in (heic, mov):
+            st = p.stat()
+            fp = cache.safe_fingerprint(str(p))
+            conn.execute(
+                """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,tech_score,local_score,
+                   phash,blur,brightness,faces,orig_long,width,height,emb,aesthetic)
+                   VALUES (?,?,?,?,NULL,'prepped',?,?,?,?, 'aaaaaaaaaaaaaaaa', 100, 120, 0, 1280, 1280, 960, ?, 5.5)""",
+                (bid, str(p), st.st_size, st.st_mtime, fp, base_ts, 0.9, 0.9, blob),
+            )
+
+    cfg_pools = {**cfg, "dup": {**cfg["dup"], "separate_media_pools": True}}
+    g_res = apply_grouping(conn, bid, cfg_pools)
+    rows = {
+        Path(row["path"]).suffix.lower(): dict(row)
+        for row in conn.execute("SELECT path,dup_of,grp,status FROM photos WHERE batch_id=?", (bid,))
+    }
+    if rows[".heic"]["dup_of"] is not None or rows[".mov"]["dup_of"] is not None:
+        raise Fail(f"HEIC+MOV must not near-dup across pools: {rows}")
+    if g_res.get("pools") != 2:
+        raise Fail(f"expected 2 media pools, got {g_res}")
+    _ok("separate_media_pools keeps HEIC+MOV apart", f"groups={g_res['groups']} pools={g_res['pools']}")
+
+    # Negative control: pools off → same emb within window should merge
+    with conn:
+        conn.execute(
+            "UPDATE photos SET dup_of=NULL, grp=NULL, cand=0, status='prepped' WHERE batch_id=?",
+            (bid,),
+        )
+    cfg_merged = {**cfg, "dup": {**cfg["dup"], "separate_media_pools": False}}
+    r2 = apply_grouping(conn, bid, cfg_merged)
+    rows2 = list(conn.execute("SELECT path,dup_of FROM photos WHERE batch_id=?", (bid,)))
+    cross = sum(1 for x in rows2 if x["dup_of"] is not None)
+    if cross < 1:
+        raise Fail(f"pools=false should near-dup HEIC+MOV with identical emb; got {rows2} r={r2}")
+    _ok("pools=false would merge HEIC+MOV (control)", f"dropped={r2['dropped']}")
+    conn.close()
+
+    # Video prep: sample frames, hard cap, write thumb/phash; broken video → error not stall
+    avi = fixtures / "video" / "clip.avi"
+    _make_tiny_avi(avi)
+    loaded = load_video_for_analysis(str(avi), cfg["thumb_size"], cfg)
+    if loaded.get("sampled_frames", 0) < 1 or loaded.get("decode") != "video_frames":
+        raise Fail(f"video sample failed: {loaded}")
+    if loaded["sampled_frames"] > int(cfg["media"]["video_prep_frames"]):
+        raise Fail(f"frame cap broken: {loaded['sampled_frames']}")
+    _ok("video prep sample 10/50/90", f"frames={loaded['sampled_frames']} thumb_pos={loaded.get('thumb_pos')}")
+
+    row = {
+        "path": str(avi),
+        "mtime": avi.stat().st_mtime,
+        "fp": cache.safe_fingerprint(str(avi)),
+    }
+    # Lower min_long_edge for 320px fixture
+    cfg_v = {**cfg, "min_long_edge": 200, "blur_min": 0}
+    res = process_one(row, cfg_v)
+    if res.get("status") != "prepped" or not res.get("phash") or not res.get("fp"):
+        raise Fail(f"video process_one failed: {res}")
+    thumb = cache.thumb_path(cfg_v, res["fp"])
+    if not os.path.exists(thumb):
+        raise Fail("video thumb missing")
+    _ok("video process_one → file_cache fields + thumb", res["phash"][:8] + "…")
+
+    bad = fixtures / "video" / "broken.mov"
+    bad.write_bytes(b"not-a-video")
+    res_bad = process_one({"path": str(bad), "mtime": time.time(), "fp": None}, cfg_v)
+    if res_bad.get("status") != "error":
+        raise Fail(f"broken video should mark error/skip, got {res_bad}")
+    _ok("broken video marks error (no stall)", res_bad.get("error", "")[:60])
+
+    # Leader–Follower still applies: two copies of same avi → one Leader
+    avi2 = fixtures / "video" / "clip_copy.avi"
+    _copy_bytes(avi, avi2)
+    dbm.init_db(cfg["db_path"])
+    conn = dbm.connect(cfg["db_path"])
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO batches(name,folders,sample_n,b_ratio,a_ratio,model,scan_done) VALUES (?,?,?,?,?,?,1)",
+            ("vid-l0", json.dumps([str(fixtures / "video")]), 0, 0.5, 0.2, None),
+        )
+        bid = cur.lastrowid
+        for p in (avi, avi2):
+            st = p.stat()
+            conn.execute(
+                "INSERT INTO photos(batch_id,path,size,mtime,sidecar,status) VALUES (?,?,?,?,NULL,'scanned')",
+                (bid, str(p), st.st_size, st.st_mtime),
+            )
+    runner = Runner(cfg_v)
+    runner.batch_id = bid
+    runner._run.set()
+    runner._fill_fps(conn, bid)
+    runner._do_l0(conn, bid)
+    statuses = [dict(r) for r in conn.execute("SELECT path,status,dup_of,fp FROM photos WHERE batch_id=?", (bid,))]
+    n_exact = sum(1 for r in statuses if r["status"] == "exact_dup")
+    n_scan = sum(1 for r in statuses if r["status"] == "scanned")
+    if n_exact != 1 or n_scan != 1 or len({r["fp"] for r in statuses}) != 1:
+        raise Fail(f"video L0 Leader–Follower broken: {statuses}")
+    _ok("video L0 Leader–Follower by fp", f"exact_dup={n_exact}")
+    conn.close()
 
 
 def print_baseline(timings: dict) -> None:
@@ -521,7 +711,11 @@ def print_baseline(timings: dict) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="photo-picker Phase 0 smoke + baseline")
     ap.add_argument("--wave2-onnx-parity", action="store_true", help="Wave2 ONNX vs PyTorch vit_l_14 parity gate")
-    ap.add_argument("--wave4-livephoto-pools", action="store_true", help="optional Wave4 Live Photo fixture stub")
+    ap.add_argument(
+        "--wave4-livephoto-pools",
+        action="store_true",
+        help="Wave4 Live Photo separate pools + video byte-fp/prep checks",
+    )
     ap.add_argument("--keep-tmp", action="store_true", help="print temp dir and do not delete")
     args = ap.parse_args()
 
@@ -544,7 +738,7 @@ def main() -> int:
         if args.wave2_onnx_parity:
             opt_wave2_onnx_parity(cfg, fixtures)
         if args.wave4_livephoto_pools:
-            opt_wave4_livephoto_pools(fixtures)
+            opt_wave4_livephoto_pools(cfg, fixtures)
         print_baseline(timings)
         print("\nALL PHASE 0 CHECKS PASSED")
         return 0

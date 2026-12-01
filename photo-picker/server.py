@@ -84,7 +84,7 @@ def browse(path: str):
 
 @app.get("/api/count")
 def count(path: str):
-    return {"count": count_photos(path, limit=50000)}
+    return {"count": count_photos(path, limit=50000, cfg=cfg)}
 
 
 # ---------- 批次 ----------

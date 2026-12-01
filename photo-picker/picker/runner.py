@@ -12,6 +12,7 @@ from . import cache
 from . import db as dbm
 from .analyze import ensure_thumb, process_one
 from .grouping import apply_grouping, emb_to_blob
+from .imgio import is_video
 from .scan import scan_folders
 from .vlm import VLM
 
@@ -68,6 +69,10 @@ class Runner:
             "prep_leaders": 0,
             "prep_followers_bulk": 0,
             "singleton_skip": 0,
+            "preview_hit": 0,
+            "full_decode": 0,
+            "video_prep": 0,
+            "video_prep_error": 0,
             "scan_sec": 0.0,
             "l0_sec": 0.0,
             "prep_sec": 0.0,
@@ -186,7 +191,7 @@ class Runner:
         t0 = time.time()
         self._begin_stage("掃描資料夾", 0)
         self.message = "正在掃描 NAS 資料夾 (只讀取檔名)..."
-        items = scan_folders(json.loads(b["folders"]), b["sample_n"] or 0, self._checkpoint)
+        items = scan_folders(json.loads(b["folders"]), b["sample_n"] or 0, self._checkpoint, self.cfg)
         with conn:
             conn.executemany(
                 "INSERT OR IGNORE INTO photos(batch_id,path,size,mtime,sidecar) VALUES (?,?,?,?,?)",
@@ -306,6 +311,10 @@ class Runner:
         self.cache_hits = 0
         self.stats["prep_leaders"] = 0
         self.stats["prep_followers_bulk"] = 0
+        self.stats["preview_hit"] = 0
+        self.stats["full_decode"] = 0
+        self.stats["video_prep"] = 0
+        self.stats["video_prep_error"] = 0
         self.message = f"共 {total} 張, 待處理 {todo} 張 (Leader–Follower)"
         workers = int(self.cfg["workers"])
         leader_follower = self.cfg.get("prep", {}).get("leader_follower", True)
@@ -354,11 +363,12 @@ class Runner:
                 for row, fut in futs:
                     res = fut.result()
                     is_new = res.pop("_new", False)
+                    decode = res.pop("_decode", None)
                     pid = row["id"]
                     fp = res.get("fp") or row["fp"]
                     cols = ",".join(f"{k}=?" for k in res)
                     with conn:
-                        if is_new and res.get("fp"):
+                        if is_new and res.get("fp") and res.get("status") == "prepped":
                             cache.put_analysis(conn, res["fp"], res)
                         conn.execute(f"UPDATE photos SET {cols} WHERE id=?", (*res.values(), pid))
                         n_bulk = 0
@@ -366,6 +376,16 @@ class Runner:
                             n_bulk = self._bulk_copy_followers(conn, bid, fp, pid, res)
                     self.stats["prep_leaders"] += 1
                     self.stats["prep_followers_bulk"] += n_bulk
+                    if decode == "preview":
+                        self.stats["preview_hit"] += 1
+                    elif decode == "full":
+                        self.stats["full_decode"] += 1
+                    elif decode == "video_frames":
+                        self.stats["video_prep"] += 1
+                    elif decode == "error" and res.get("status") == "error":
+                        # 僅統計影片失敗 (副檔名); 照片 error 不計入 video_prep_error
+                        if is_video(row["path"] or "", self.cfg):
+                            self.stats["video_prep_error"] += 1
                     self.stage_done += 1 + n_bulk
                     self.cache_hits += 0 if is_new else (1 if res.get("status") == "prepped" else 0)
 
@@ -373,6 +393,10 @@ class Runner:
         msg = f"prep {self.stats['prep_sec']:.1f}s · Leader {self.stats['prep_leaders']} · bulk {self.stats['prep_followers_bulk']}"
         if self.cache_hits:
             msg += f" · 快取命中 {self.cache_hits}"
+        if self.stats["preview_hit"] or self.stats["full_decode"]:
+            msg += f" · 預覽命中 {self.stats['preview_hit']}/全解碼 {self.stats['full_decode']}"
+        if self.stats["video_prep"] or self.stats["video_prep_error"]:
+            msg += f" · 影片prep {self.stats['video_prep']}/失敗 {self.stats['video_prep_error']}"
         self.message = msg
 
     def _singleton_ids(self, conn, bid: int) -> set[int]:
@@ -502,9 +526,11 @@ class Runner:
         self._begin_stage("去重與候選", 0)
         r = apply_grouping(conn, bid, self.cfg)
         self.stats["select_sec"] = time.time() - t0
+        pools = r.get("pools", 1)
+        pool_note = f" · 媒體池 {pools}" if pools > 1 else ""
         self.message = (
             f"相似照片分成 {r['groups']} 組, 剔除 {r['dropped']} 張, 候選 {r['cand']} 張"
-            f" ({self.stats['select_sec']:.1f}s) · L0綁定 {r.get('l0_bound', 0)}"
+            f" ({self.stats['select_sec']:.1f}s) · L0綁定 {r.get('l0_bound', 0)}{pool_note}"
         )
 
     def _do_vlm(self, conn, bid: int):

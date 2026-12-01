@@ -1,8 +1,13 @@
 """相似照片分組: 短時間內連拍/姿勢略不同的照片歸為一組, 每組只保留最好的 1~2 張。
-相似度優先用 CLIP 特徵 (餘弦相似度), 沒有特徵時退回 pHash。"""
+相似度優先用 CLIP 特徵 (餘弦相似度), 沒有特徵時退回 pHash。
+
+Live Photo 防護: separate_media_pools 時照片池與影片池分別 union-find, 禁止跨池合併。
+"""
 import math
 
 import numpy as np
+
+from .imgio import is_video
 
 
 def emb_to_blob(v) -> bytes:
@@ -65,11 +70,30 @@ def group_items(items: list[dict], sim_thr: float, near_dup: float, keep: int, w
     return groups, kept
 
 
+def _split_media_pools(items: list[dict], cfg: dict) -> list[list[dict]]:
+    """separate_media_pools: 照片／影片分池; 否則單一池。"""
+    if not cfg.get("dup", {}).get("separate_media_pools", True):
+        return [items]
+    photos, videos = [], []
+    for it in items:
+        if is_video(it.get("path") or ""):
+            videos.append(it)
+        else:
+            photos.append(it)
+    pools = []
+    if photos:
+        pools.append(photos)
+    if videos:
+        pools.append(videos)
+    return pools or [[]]
+
+
 def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) -> dict:
     """讀取批次的照片, 分組並更新 dup_of / grp / cand。可隨時重跑, 不需重新評分。
 
     綁定: 只重算 near-dup (status='prepped')；L0 exact_dup Followers 必須繼續綁在
     Leader (dup_of / grp 不可被清掉)。Leader 的 grp 更新後同步到 Followers。
+    Live Photo: separate_media_pools 時 HEIC 與 MOV 不會進同一 union-find。
     """
     g = cfg.get("grouping", {})
     b = conn.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
@@ -78,13 +102,14 @@ def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) 
     window = window if window is not None else g.get("window_sec", 180)
 
     rows = conn.execute(
-        """SELECT id, ts, phash, local_score, emb FROM photos
+        """SELECT id, path, ts, phash, local_score, emb FROM photos
            WHERE batch_id=? AND status='prepped' AND reject_reason IS NULL ORDER BY ts""",
         (bid,),
     ).fetchall()
     items = [
         {
             "id": r["id"],
+            "path": r["path"],
             "ts": r["ts"] or 0,
             "h": int(r["phash"], 16) if r["phash"] else 0,
             "emb": blob_to_emb(r["emb"]),
@@ -92,10 +117,20 @@ def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) 
         }
         for r in rows
     ]
-    groups, kept = group_items(
-        items, float(sim), float(g.get("near_dup", 0.97)), int(keep), float(window),
-        float(g.get("max_span_sec", 300)), int(cfg.get("dup_hamming", 6)),
-    )
+
+    ham_thr = int(cfg.get("dup_hamming", 6))
+    near_dup = float(g.get("near_dup", 0.97))
+    max_span = float(g.get("max_span_sec", 300))
+    groups: list[list[dict]] = []
+    kept: set = set()
+    for pool in _split_media_pools(items, cfg):
+        if not pool:
+            continue
+        # 各池內依 ts 排序 (SQL 已大致排好; 分池後再確保)
+        pool = sorted(pool, key=lambda it: (it["ts"], it["id"]))
+        g_pool, k_pool = group_items(pool, float(sim), near_dup, int(keep), float(window), max_span, ham_thr)
+        groups.extend(g_pool)
+        kept.update(k_pool)
 
     drops, grp_map = [], []
     for members in groups:
@@ -135,6 +170,8 @@ def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) 
                 "UPDATE photos SET grp=?, cand=0, dup_of=? WHERE id=?",
                 (grp, leader["id"], f["id"]),
             )
+    n_photo = sum(1 for it in items if not is_video(it.get("path") or ""))
+    n_video = len(items) - n_photo
     return {
         "groups": len(groups),
         "dropped": len(drops),
@@ -144,4 +181,7 @@ def apply_grouping(conn, bid: int, cfg: dict, sim=None, keep=None, window=None) 
         "has_emb": sum(1 for it in items if it["emb"] is not None),
         "n": len(items),
         "l0_bound": len(followers),
+        "pools": 2 if (cfg.get("dup", {}).get("separate_media_pools", True) and n_photo and n_video) else 1,
+        "n_photo": n_photo,
+        "n_video": n_video,
     }
