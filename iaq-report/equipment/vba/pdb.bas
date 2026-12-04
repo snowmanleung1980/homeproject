@@ -158,7 +158,7 @@ Public Sub Project_SyncFromManualWorkbook(Optional ByVal quiet As Boolean = Fals
 
     If MsgBox("Seed/overlay projects from manual Excel into IAQ.db?" & vbCrLf & vbCrLf & path & vbCrLf & vbCrLf & "Existing project_key rows will be updated. Rows absent from Excel are NOT deleted.", vbYesNo + vbQuestion, "Project Sync") <> vbYes Then Exit Sub
 
-    backupFolder = ThisWorkbook.Path & Application.PathSeparator & "backup"
+    backupFolder = ArchiveDbFolder()
     If Len(Dir$(backupFolder, vbDirectory)) = 0 Then MkDir backupFolder
     backupPath = backupFolder & Application.PathSeparator & "IAQ_" & Format$(Now, "yyyymmdd_hhnnss") & ".db"
     If Len(Dir$(DatabasePath())) > 0 Then FileCopy DatabasePath(), backupPath

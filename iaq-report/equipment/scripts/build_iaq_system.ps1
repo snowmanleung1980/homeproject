@@ -1,23 +1,34 @@
 $ErrorActionPreference = "Stop"
-# Rebuild IAQ system.xlsm (Snowman UI hub) from a clean equipment backup,
-# import VBA, run UI_SetupAll, DELETE legacy list sheets, strip printerSettings.
+# Rebuild IAQ system.xlsm from a clean ENV backup, import VBA from vba\,
+# run UI_SetupAll (4 sheets + _SYS_STATE), strip printerSettings.
 # Also refreshes ENV Equipment List.xlsm as colleague manual track only.
-#
-# Note: VBA source lines must stay under ~1023 characters or Excel Save fails.
 
 $eq = "C:\Users\Snowman\Documents\Project\iaq-report\equipment"
+$scripts = Join-Path $eq "scripts"
+$vbaDir = Join-Path $eq "vba"
+$archive = Join-Path $eq "_archive"
 $workDir = "C:\Temp\iaq-build"
 New-Item -ItemType Directory -Force -Path $workDir | Out-Null
 
-$clean = Get-ChildItem -LiteralPath $eq -Filter "ENV Equipment List_backup_before_iaq_*.xlsm" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$clean = Get-ChildItem -LiteralPath $eq -Filter "ENV Equipment List_backup_before_iaq_*.xlsm" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $clean) {
-  $clean = Get-ChildItem -LiteralPath $eq -Filter "ENV Equipment List_backup_before_system_*.xlsm" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  $clean = Get-ChildItem -LiteralPath $archive -Recurse -Filter "ENV Equipment List_backup_before_iaq_*.xlsm" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 }
-if (-not $clean) { throw "No clean ENV Equipment List backup found to clone from." }
+if (-not $clean) {
+  $clean = Get-ChildItem -LiteralPath $archive -Recurse -Filter "ENV Equipment List_backup_before_system_*.xlsm" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+}
+if (-not $clean) { throw "No clean ENV Equipment List backup found under equipment or _archive." }
 
-$modulesAll = @("edb.bas","edb_ui.bas","pdb.bas","pdb_ui.bas","rdb.bas","rdb_ui.bas") | ForEach-Object { Join-Path $eq $_ }
-$modulesManual = @("edb.bas","edb_ui.bas") | ForEach-Object { Join-Path $eq $_ }
+$modulesAll = @("edb.bas","edb_ui.bas","pdb.bas","pdb_ui.bas","rdb.bas","rdb_ui.bas") | ForEach-Object { Join-Path $vbaDir $_ }
+$modulesManual = @("edb.bas","edb_ui.bas") | ForEach-Object { Join-Path $vbaDir $_ }
 foreach ($m in $modulesAll) { if (-not (Test-Path -LiteralPath $m)) { throw "missing $m" } }
+
+# Ensure CRLF in .bas (Excel VBA import)
+foreach ($m in $modulesAll) {
+  $raw = [IO.File]::ReadAllText($m)
+  $norm = $raw -replace "`r`n", "`n" -replace "`n", "`r`n"
+  if ($norm -ne $raw) { [IO.File]::WriteAllText($m, $norm) }
+}
 
 $systemWork = Join-Path $workDir "IAQ_system_build.xlsm"
 $systemFinal = Join-Path $eq "IAQ system.xlsm"
@@ -27,13 +38,12 @@ $stripPy = Join-Path $workDir "strip_printers_inplace.py"
 
 $legacySheets = @(
   "Equip_List","Suspended","OWC_equip","WS","Calduedate",
-  "Code List","Fixed Asset List","AAR","AAJ"
-)
-$keepSheets = @(
-  "Home","Editor","Calibration","Due_List",
+  "Code List","Fixed Asset List","AAR","AAJ",
+  "Editor","Calibration","Due_List",
   "Project_Home","Project_Editor","Project_Search",
   "RAW_Home","RAW_Editor","RAW_Search"
 )
+$keepSheets = @("Home","Equipment","Projects","RAW","_SYS_STATE")
 
 Copy-Item -LiteralPath $clean.FullName -Destination $systemWork -Force
 Write-Output "BASE $($clean.FullName)"
@@ -56,10 +66,33 @@ try {
     Write-Output ("IMPORT_SYS " + [IO.Path]::GetFileName($m))
     $wb.Save()
   }
+
+  # Inject ThisWorkbook selection handler for master-detail click-load
+  $tw = $wb.VBProject.VBComponents.Item("ThisWorkbook").CodeModule
+  $marker = "UI_SheetSelectionChange"
+  $existing = $tw.CountOfLines
+  $hasHandler = $false
+  if ($existing -gt 0) {
+    $text = $tw.Lines(1, $existing)
+    if ($text -match $marker) { $hasHandler = $true }
+  }
+  if (-not $hasHandler) {
+    $handler = @"
+Private Sub Workbook_SheetSelectionChange(ByVal Sh As Object, ByVal Target As Range)
+    On Error Resume Next
+    UI_SheetSelectionChange Sh, Target
+    ProjectUI_SheetSelectionChange Sh, Target
+    RawUI_SheetSelectionChange Sh, Target
+    On Error GoTo 0
+End Sub
+"@
+    $tw.AddFromString($handler)
+    Write-Output "THISWORKBOOK_HANDLER_OK"
+  }
+
   $excel.Run("UI_SetupAll", $true)
   Write-Output "UI_SetupAll_OK"
 
-  # Activate a keep sheet before deleting legacy ones
   $wb.Worksheets.Item("Home").Activate()
   foreach ($name in $legacySheets) {
     try {
@@ -71,9 +104,14 @@ try {
     }
   }
 
+  # Ensure _SYS_STATE is VeryHidden
+  try {
+    $wb.Worksheets.Item("_SYS_STATE").Visible = 2
+  } catch {}
+
   $names = @($wb.Worksheets | ForEach-Object { $_.Name })
   Write-Output ("SHEETS " + ($names -join ","))
-  foreach ($need in $keepSheets) {
+  foreach ($need in @("Home","Equipment","Projects","RAW")) {
     if ($names -notcontains $need) { throw "Missing required UI sheet after cleanup: $need" }
   }
 
@@ -83,7 +121,6 @@ try {
   Copy-Item -LiteralPath $systemWork -Destination $systemFinal -Force
   Write-Output "SAVED_SYSTEM $systemFinal"
 
-  # Strip printerSettings that cause "waiting for printer" on open
   @'
 from __future__ import annotations
 import re, shutil, zipfile
@@ -143,27 +180,31 @@ with zipfile.ZipFile(path) as z:
   python $stripPy
   Write-Output "STRIP_OK"
 
-  Copy-Item -LiteralPath $envPath -Destination $envWork -Force
-  $wb = $excel.Workbooks.Open($envWork, 0, $false)
-  $kill = @("pdb","pdb_ui","rdb","rdb_ui","edb","edb_ui")
-  $toRemove = @()
-  foreach ($comp in @($wb.VBProject.VBComponents)) { if ($kill -contains $comp.Name) { $toRemove += $comp } }
-  foreach ($comp in $toRemove) { $wb.VBProject.VBComponents.Remove($comp) }
-  foreach ($m in $modulesManual) {
-    [void]$wb.VBProject.VBComponents.Import($m)
-    Write-Output ("IMPORT_ENV " + [IO.Path]::GetFileName($m))
+  if (Test-Path -LiteralPath $envPath) {
+    Copy-Item -LiteralPath $envPath -Destination $envWork -Force
+    $wb = $excel.Workbooks.Open($envWork, 0, $false)
+    $kill = @("pdb","pdb_ui","rdb","rdb_ui","edb","edb_ui")
+    $toRemove = @()
+    foreach ($comp in @($wb.VBProject.VBComponents)) { if ($kill -contains $comp.Name) { $toRemove += $comp } }
+    foreach ($comp in $toRemove) { $wb.VBProject.VBComponents.Remove($comp) }
+    foreach ($m in $modulesManual) {
+      [void]$wb.VBProject.VBComponents.Import($m)
+      Write-Output ("IMPORT_ENV " + [IO.Path]::GetFileName($m))
+      $wb.Save()
+    }
+    foreach ($name in @("Equipment","Projects","RAW","_SYS_STATE","Project_Home","Project_Editor","Project_Search","RAW_Home","RAW_Editor","RAW_Search","Editor","Calibration","Due_List")) {
+      try { $excel.DisplayAlerts = $false; $wb.Worksheets.Item($name).Delete(); Write-Output "DEL $name" } catch {}
+    }
+    $excel.Run("ColleagueEquipment_Setup", $true)
+    Write-Output "ColleagueEquipment_Setup_OK"
     $wb.Save()
+    $wb.Close($true)
+    $wb = $null
+    Copy-Item -LiteralPath $envWork -Destination $envPath -Force
+    Write-Output "SAVED_ENV $envPath"
+  } else {
+    Write-Output "SKIP_ENV (missing $envPath)"
   }
-  foreach ($name in @("Project_Home","Project_Editor","Project_Search","RAW_Home","RAW_Editor","RAW_Search")) {
-    try { $excel.DisplayAlerts = $false; $wb.Worksheets.Item($name).Delete(); Write-Output "DEL $name" } catch {}
-  }
-  $excel.Run("ColleagueEquipment_Setup", $true)
-  Write-Output "ColleagueEquipment_Setup_OK"
-  $wb.Save()
-  $wb.Close($true)
-  $wb = $null
-  Copy-Item -LiteralPath $envWork -Destination $envPath -Force
-  Write-Output "SAVED_ENV $envPath"
   Write-Output "DONE"
 }
 catch {

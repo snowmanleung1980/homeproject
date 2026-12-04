@@ -227,7 +227,7 @@ Public Sub ENV_SyncFromManualWorkbook(Optional ByVal quiet As Boolean = False)
 
     If MsgBox("Seed/overlay equipment from manual Excel into IAQ.db?" & vbCrLf & vbCrLf & path & vbCrLf & vbCrLf & "Existing equipment records will be updated." & vbCrLf & "Blank mapped cells will clear database values." & vbCrLf & "Equipment absent from Excel will NOT be deleted.", vbYesNo + vbQuestion, "Equipment Sync") <> vbYes Then Exit Sub
 
-    backupFolder = ThisWorkbook.Path & Application.PathSeparator & "backup"
+    backupFolder = ArchiveDbFolder()
     If Len(Dir$(backupFolder, vbDirectory)) = 0 Then MkDir backupFolder
     backupPath = backupFolder & Application.PathSeparator & "IAQ_" & Format$(Now, "yyyymmdd_hhnnss") & ".db"
     If Len(Dir$(DatabasePath())) > 0 Then FileCopy DatabasePath(), backupPath
@@ -372,6 +372,23 @@ Public Function DatabasePath() As String
     If InStr(1, ThisWorkbook.Path, "://", vbTextCompare) > 0 Then Fail "Use a local Windows folder, not an HTTP or SharePoint URL."
 
     DatabasePath = ThisWorkbook.Path & Application.PathSeparator & DB_FILE
+
+End Function
+
+Public Function ArchiveDbFolder() As String
+
+    Dim root As String
+    Dim archive As String
+    Dim dbFolder As String
+
+    root = ThisWorkbook.Path
+    archive = root & Application.PathSeparator & "_archive"
+    dbFolder = archive & Application.PathSeparator & "db"
+
+    If Len(Dir$(archive, vbDirectory)) = 0 Then MkDir archive
+    If Len(Dir$(dbFolder, vbDirectory)) = 0 Then MkDir dbFolder
+
+    ArchiveDbFolder = dbFolder
 
 End Function
 

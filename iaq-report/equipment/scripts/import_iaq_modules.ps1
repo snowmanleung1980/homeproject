@@ -1,14 +1,18 @@
 $ErrorActionPreference = "Stop"
 $eq = "C:\Users\Snowman\Documents\Project\iaq-report\equipment"
+$vbaDir = Join-Path $eq "vba"
 $src = Join-Path $eq "ENV Equipment List.xlsm"
-$bak = Join-Path $eq ("ENV Equipment List_backup_before_iaq_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".xlsm")
+$bakRoot = Join-Path $eq "_archive"
+$bakDb = Join-Path $bakRoot "db"
+if (-not (Test-Path -LiteralPath $bakDb)) { New-Item -ItemType Directory -Force -Path $bakDb | Out-Null }
+$bakFile = Join-Path $bakRoot ("ENV Equipment List_backup_before_import_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".xlsm")
 $modules = @(
-  (Join-Path $eq "edb.bas"),
-  (Join-Path $eq "edb_ui.bas"),
-  (Join-Path $eq "pdb.bas"),
-  (Join-Path $eq "pdb_ui.bas"),
-  (Join-Path $eq "rdb.bas"),
-  (Join-Path $eq "rdb_ui.bas")
+  (Join-Path $vbaDir "edb.bas"),
+  (Join-Path $vbaDir "edb_ui.bas"),
+  (Join-Path $vbaDir "pdb.bas"),
+  (Join-Path $vbaDir "pdb_ui.bas"),
+  (Join-Path $vbaDir "rdb.bas"),
+  (Join-Path $vbaDir "rdb_ui.bas")
 )
 
 if (-not (Test-Path -LiteralPath $src)) { throw "workbook missing: $src" }
@@ -16,8 +20,8 @@ foreach ($m in $modules) {
   if (-not (Test-Path -LiteralPath $m)) { throw "module missing: $m" }
 }
 
-Copy-Item -LiteralPath $src -Destination $bak -Force
-Write-Output "BACKUP_OK $bak"
+Copy-Item -LiteralPath $src -Destination $bakFile -Force
+Write-Output "BACKUP_OK $bakFile"
 
 $excel = $null
 $wb = $null
@@ -51,7 +55,6 @@ try {
     if ($names -notcontains $n) { throw "module missing after import: $n" }
   }
 
-  # Build UI sheets quietly.
   $excel.Run("UI_SetupAll", $true)
   Write-Output "UI_SetupAll_OK"
 

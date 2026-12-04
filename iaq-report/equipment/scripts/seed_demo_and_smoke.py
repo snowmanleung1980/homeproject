@@ -12,7 +12,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-EQ = Path(__file__).resolve().parent
+EQ = Path(__file__).resolve().parent.parent
 IAQ = EQ / "IAQ.db"
 RAW_ROOT = EQ.parent / "processing" / "RAW"
 

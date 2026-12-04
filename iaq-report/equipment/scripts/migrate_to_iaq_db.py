@@ -12,10 +12,10 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-EQ = Path(__file__).resolve().parent
+EQ = Path(__file__).resolve().parent.parent
 SRC = EQ / "ENV_Equipment.db"
 IAQ = EQ / "IAQ.db"
-BACKUP = EQ / "backup"
+BACKUP = EQ / "_archive" / "db"
 
 
 def backup(path: Path, prefix: str) -> Path:

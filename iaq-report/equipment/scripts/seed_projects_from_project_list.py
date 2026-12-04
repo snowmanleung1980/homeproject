@@ -15,7 +15,7 @@ from collections import defaultdict
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
-EQ = Path(__file__).resolve().parent
+EQ = Path(__file__).resolve().parent.parent
 IAQ = EQ / "IAQ.db"
 PROJECT_LIST = EQ / "Project List.xlsm"
 NS = {
@@ -130,7 +130,7 @@ def main() -> None:
     if not PROJECT_LIST.exists():
         raise SystemExit(f"Missing {PROJECT_LIST}")
 
-    backup = EQ / "backup"
+    backup = EQ / "_archive" / "db"
     backup.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     bak = backup / f"IAQ_before_project_seed_{stamp}.db"
