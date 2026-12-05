@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""
-Download .torrent files from onejav.com → SMB watch folder on Raspberry Pi.
+r"""
+OneJav torrent downloader for Thonny / Raspberry Pi.
 
-OneJav is behind Cloudflare; this uses zendriver (Chromium) + CDP Fetch
-to clear the challenge and capture torrent bytes.
+Press Run in Thonny. Files go to SMB \\192.168.1.180\bt\Watch\123
 
-Edit the SMB_* defaults below, or pass --smb-user / --smb-password / -o.
+Bypasses Cloudflare via zendriver (Chromium).
+
+Install in Thonny (Tools → Manage packages):
+  smbprotocol, zendriver
+Also install Chromium on the Pi: sudo apt install chromium-browser
 """
 
 from __future__ import annotations
@@ -13,31 +16,171 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import os
+import re
 import sys
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from storage import (
-    DEFAULT_SMB_DIR,
-    DEFAULT_SMB_HOST,
-    DEFAULT_SMB_PASSWORD,
-    DEFAULT_SMB_SHARE,
-    DEFAULT_SMB_USERNAME,
-    add_smb_arguments,
-    connect_output,
-    exists,
-    resolve_output_from_args,
-    write_bytes,
-)
+# ==================== Settings (edit these) ====================
+SMB_HOST = "192.168.1.180"
+SMB_SHARE = "bt"
+SMB_DIR = r"Watch\123"
+SMB_USERNAME = os.environ.get("SMB_USERNAME") or "guest"
+SMB_PASSWORD = os.environ.get("SMB_PASSWORD") or ""
 
-# ---- SMB destination (edit on the Pi; CLI/env override these) ----
-SMB_HOST = DEFAULT_SMB_HOST          # 192.168.1.180
-SMB_SHARE = DEFAULT_SMB_SHARE        # bt
-SMB_DIR = DEFAULT_SMB_DIR            # Watch\123
-SMB_USERNAME = DEFAULT_SMB_USERNAME  # guest / your NAS user
-SMB_PASSWORD = DEFAULT_SMB_PASSWORD  # set here or via --smb-password
+START_PAGE = 1
+END_PAGE = 10
+DELAY = 1.0
+PAGE_DELAY = 2.0
+MAX_DOWNLOADS = None
+SMB_TEST_ONLY = False
+HEADED = False  # True = show browser window
+# ===============================================================
 
 BASE_URL = "https://onejav.com/new?page={}"
+
+
+@dataclass
+class SmbConfig:
+    host: str
+    share: str
+    directory: str
+    username: str
+    password: str
+
+    @property
+    def unc_dir(self) -> str:
+        base = f"\\\\{self.host}\\{self.share}"
+        rel = self.directory.strip().strip("\\").replace("/", "\\")
+        return f"{base}\\{rel}" if rel else base
+
+    def file_unc(self, filename: str) -> str:
+        return f"{self.unc_dir.rstrip(chr(92))}\\{filename}"
+
+
+@dataclass
+class OutputTarget:
+    kind: str
+    display: str
+    local_path: Path | None = None
+    smb: SmbConfig | None = None
+
+
+def _normalize_smb_unc(raw: str) -> str:
+    text = raw.strip()
+    if text.lower().startswith("smb:"):
+        text = text[4:]
+    text = text.replace("/", "\\")
+    while text.startswith("\\\\\\"):
+        text = text[1:]
+    if not text.startswith("\\\\"):
+        text = "\\\\" + text.lstrip("\\")
+    return text.replace("/", "\\")
+
+
+def make_smb_target(
+    host: str = SMB_HOST,
+    share: str = SMB_SHARE,
+    directory: str = SMB_DIR,
+    username: str = SMB_USERNAME,
+    password: str = SMB_PASSWORD,
+) -> OutputTarget:
+    cfg = SmbConfig(host, share, directory, username, password)
+    return OutputTarget(kind="smb", display=cfg.unc_dir, smb=cfg)
+
+
+def make_local_target(path: str | Path) -> OutputTarget:
+    p = Path(path).expanduser()
+    return OutputTarget(kind="local", display=str(p), local_path=p)
+
+
+def parse_output(raw: str | None, username: str, password: str) -> OutputTarget:
+    if not raw:
+        return make_smb_target(username=username, password=password)
+    looks_smb = (
+        raw.lower().startswith("smb:")
+        or raw.startswith("\\\\")
+        or raw.startswith("//")
+        or re.match(r"^\d+\.\d+\.\d+\.\d+[\\/]", raw) is not None
+    )
+    if not looks_smb:
+        return make_local_target(raw)
+    unc = _normalize_smb_unc(raw)
+    parts = unc.lstrip("\\").split("\\")
+    if len(parts) < 2:
+        raise ValueError(f"Invalid SMB UNC: {raw}")
+    return make_smb_target(
+        host=parts[0],
+        share=parts[1],
+        directory="\\".join(parts[2:]),
+        username=username,
+        password=password,
+    )
+
+
+def connect_output(target: OutputTarget) -> None:
+    if target.kind == "local":
+        assert target.local_path is not None
+        target.local_path.mkdir(parents=True, exist_ok=True)
+        print(f"Local output ready: {target.local_path.resolve()}", flush=True)
+        return
+
+    import smbclient
+
+    assert target.smb is not None
+    cfg = target.smb
+    print(f"Connecting SMB {cfg.unc_dir}", flush=True)
+    print(f"  user: {cfg.username!r}", flush=True)
+    try:
+        smbclient.register_session(cfg.host, username=cfg.username, password=cfg.password)
+        try:
+            smbclient.makedirs(cfg.unc_dir, exist_ok=True)
+        except Exception:
+            if not smbclient.path.isdir(cfg.unc_dir):
+                raise
+        entries = sorted(smbclient.listdir(cfg.unc_dir))
+        preview = ", ".join(entries[:8]) + (" ..." if len(entries) > 8 else "")
+        print(
+            f"SMB OK — {len(entries)} item(s)"
+            + (f": {preview}" if preview else ""),
+            flush=True,
+        )
+    except Exception as exc:
+        raise ConnectionError(
+            f"SMB connect failed for {cfg.unc_dir}: {exc}. "
+            "Edit SMB_USERNAME / SMB_PASSWORD at the top of this script."
+        ) from exc
+
+
+def file_exists(target: OutputTarget, filename: str) -> bool:
+    if target.kind == "local":
+        assert target.local_path is not None
+        return (target.local_path / filename).exists()
+    import smbclient
+
+    assert target.smb is not None
+    try:
+        return smbclient.path.exists(target.smb.file_unc(filename))
+    except Exception:
+        return False
+
+
+def save_bytes(target: OutputTarget, filename: str, data: bytes) -> str:
+    if target.kind == "local":
+        assert target.local_path is not None
+        path = target.local_path / filename
+        path.write_bytes(data)
+        return str(path)
+    import smbclient
+
+    assert target.smb is not None
+    path = target.smb.file_unc(filename)
+    with smbclient.open_file(path, mode="wb") as fh:
+        fh.write(data)
+    return path
 
 
 def _is_download_href(href: str) -> bool:
@@ -86,7 +229,6 @@ async def _collect_download_links(page: Any) -> list[str]:
 
 
 async def _download_via_fetch(page: Any, url: str, timeout_s: float = 45.0) -> bytes:
-    """Navigate to torrent URL and capture response body via CDP Fetch."""
     from zendriver import cdp
 
     loop = asyncio.get_running_loop()
@@ -150,32 +292,34 @@ async def _download_via_fetch(page: Any, url: str, timeout_s: float = 45.0) -> b
 async def scrape_pages(
     start_page: int,
     end_page: int,
-    target,
-    delay: float = 1.0,
-    page_delay: float = 2.0,
+    target: OutputTarget,
+    delay: float = DELAY,
+    page_delay: float = PAGE_DELAY,
     headless: bool = True,
-    max_downloads: int | None = None,
+    max_downloads: int | None = MAX_DOWNLOADS,
 ) -> int:
     import zendriver as zd
 
-    print(f"Scraping pages {start_page}–{end_page} via Chromium (Cloudflare bypass)\n")
-
+    print(
+        f"Scraping pages {start_page}–{end_page} via Chromium (Cloudflare bypass)\n",
+        flush=True,
+    )
     browser = await zd.start(headless=headless, sandbox=False)
     total = 0
     try:
         first = await browser.get(BASE_URL.format(start_page))
         await _wait_for_clearance(first)
-        print("Cloudflare clearance OK")
+        print("Cloudflare clearance OK", flush=True)
 
         for page_no in range(start_page, end_page + 1):
             if max_downloads is not None and total >= max_downloads:
                 break
 
-            print(f"--- Processing page {page_no} ---")
+            print(f"--- Processing page {page_no} ---", flush=True)
             page = await browser.get(BASE_URL.format(page_no))
             await _wait_for_clearance(page)
             links = await _collect_download_links(page)
-            print(f"Found {len(links)} torrent link(s)")
+            print(f"Found {len(links)} torrent link(s)", flush=True)
 
             links_found = 0
             for torrent_url in links:
@@ -186,14 +330,14 @@ async def scrape_pages(
                 if not filename.endswith(".torrent"):
                     filename += ".torrent"
 
-                if exists(target, filename):
+                if file_exists(target, filename):
                     print(f" -> Skip (exists): {filename}")
                     continue
 
                 try:
                     data = await _download_via_fetch(page, torrent_url)
-                    saved = write_bytes(target, filename, data)
-                    print(f" -> Saved to SMB/local: {saved} ({len(data)} bytes)")
+                    saved = save_bytes(target, filename, data)
+                    print(f" -> Saved: {saved} ({len(data)} bytes)", flush=True)
                     links_found += 1
                     total += 1
                 except Exception as exc:
@@ -206,7 +350,7 @@ async def scrape_pages(
                     pass
                 await asyncio.sleep(delay)
 
-            print(f"Finished page {page_no}. Downloaded {links_found} new torrent file(s).")
+            print(f"Finished page {page_no}. Downloaded {links_found} new file(s).")
             await asyncio.sleep(page_delay)
     finally:
         await browser.stop()
@@ -215,47 +359,44 @@ async def scrape_pages(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description=(
-            "OneJav → SMB (Cloudflare-aware). Default save: "
-            rf"\\{SMB_HOST}\{SMB_SHARE}\{SMB_DIR}"
-        )
-    )
-    parser.add_argument("-s", "--start", type=int, default=1, help="First page (default: 1)")
-    parser.add_argument("-e", "--end", type=int, default=10, help="Last page (default: 10)")
-    parser.add_argument("--delay", type=float, default=1.0, help="Seconds between downloads")
-    parser.add_argument("--page-delay", type=float, default=2.0, help="Seconds between pages")
-    parser.add_argument(
-        "--headed",
-        action="store_true",
-        help="Show browser window (use if headless Cloudflare fails)",
-    )
-    parser.add_argument("--max", type=int, default=None, help="Stop after N successful downloads")
-    add_smb_arguments(parser)
-    return parser.parse_args(argv)
-
-
-def _apply_script_smb_defaults(args: argparse.Namespace) -> None:
-    if args.smb_user is None and SMB_USERNAME:
-        args.smb_user = SMB_USERNAME
-    if args.smb_password is None and SMB_PASSWORD:
-        args.smb_password = SMB_PASSWORD
-    if args.smb_host is None and args.output is None:
-        args.smb_host = SMB_HOST
-        args.smb_share = args.smb_share or SMB_SHARE
-        args.smb_dir = args.smb_dir or SMB_DIR
+    parser = argparse.ArgumentParser(description="OneJav → SMB (Thonny-safe single file)")
+    parser.add_argument("-s", "--start", type=int, default=START_PAGE)
+    parser.add_argument("-e", "--end", type=int, default=END_PAGE)
+    parser.add_argument("-o", "--output", default=None)
+    parser.add_argument("--smb-host", default=None)
+    parser.add_argument("--smb-share", default=None)
+    parser.add_argument("--smb-dir", default=None)
+    parser.add_argument("--smb-user", default=None)
+    parser.add_argument("--smb-password", default=None)
+    parser.add_argument("--smb-test-only", action="store_true", default=SMB_TEST_ONLY)
+    parser.add_argument("--delay", type=float, default=DELAY)
+    parser.add_argument("--page-delay", type=float, default=PAGE_DELAY)
+    parser.add_argument("--max", type=int, default=MAX_DOWNLOADS)
+    parser.add_argument("--headed", action="store_true", default=HEADED)
+    args, _unknown = parser.parse_known_args(argv)
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.start < 1 or args.end < args.start:
-        print("Invalid page range: --start must be >= 1 and --end >= --start", file=sys.stderr)
+        print("Invalid page range", file=sys.stderr)
         return 2
 
-    _apply_script_smb_defaults(args)
+    user = args.smb_user if args.smb_user is not None else SMB_USERNAME
+    password = args.smb_password if args.smb_password is not None else SMB_PASSWORD
 
     try:
-        target = resolve_output_from_args(args)
+        if args.smb_host or args.smb_share or args.smb_dir:
+            target = make_smb_target(
+                host=args.smb_host or SMB_HOST,
+                share=args.smb_share or SMB_SHARE,
+                directory=args.smb_dir or SMB_DIR,
+                username=user,
+                password=password,
+            )
+        else:
+            target = parse_output(args.output, user, password)
         connect_output(target)
     except Exception as exc:
         print(f"Output connect failed: {exc}", file=sys.stderr)
@@ -284,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Fatal: {exc}", file=sys.stderr)
         return 1
 
-    print(f"\nBatch complete. {total} new torrent file(s) saved to {target.display}")
+    print(f"\nBatch complete. {total} file(s) saved to {target.display}")
     return 0
 
 

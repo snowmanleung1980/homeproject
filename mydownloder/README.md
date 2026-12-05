@@ -1,55 +1,32 @@
-# mydownloder (Raspberry Pi → SMB)
+# mydownloder (Raspberry Pi / Thonny → SMB)
 
-Both scrapers **connect to SMB first**, then save `.torrent` files into:
+`Down_Sukebei.py` and `Down_Onejav.py` are **single-file** scripts (no `storage` import), so Thonny’s Run works.
 
-`\\192.168.1.180\bt\Watch\123`
+Default save path: `\\192.168.1.180\bt\Watch\123`
 
-## Setup
+## Thonny setup
 
-```bash
-sudo apt update
-sudo apt install -y python3-venv chromium-browser   # or: chromium
-cd mydownloder
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-```
+1. Open the `.py` file in Thonny  
+2. **Tools → Manage packages** install:
+   - Sukebei: `requests`, `beautifulsoup4`, `smbprotocol`
+   - OneJav: `smbprotocol`, `zendriver` (+ system Chromium)
+3. Edit the **Settings** block at the top (`SMB_USERNAME`, `SMB_PASSWORD`, pages, …)  
+4. Press **Run**
 
-## SMB (built into Down_*.py)
-
-Edit constants at the top of each script, **or** pass flags:
+OneJav also needs Chromium on the Pi:
 
 ```bash
-# test SMB only (no download)
-python3 Down_Sukebei.py --smb-test-only --smb-user YOURUSER --smb-password YOURPASS
-python3 Down_Onejav.py  --smb-test-only --smb-user YOURUSER --smb-password YOURPASS
-
-# full run (default UNC)
-python3 Down_Sukebei.py -s 1 -e 2 --smb-user YOURUSER --smb-password YOURPASS
-python3 Down_Onejav.py  -s 1 -e 3 --smb-user YOURUSER --smb-password YOURPASS
-
-# or env vars
-export SMB_USERNAME=YOURUSER
-export SMB_PASSWORD=YOURPASS
-python3 Down_Sukebei.py -s 1 -e 2
+sudo apt install -y chromium-browser
+# if headless CF fails:
+sudo apt install -y xvfb
 ```
 
-Useful flags (both scripts):
-
-| Flag | Meaning |
-|------|---------|
-| `--smb-host` | default `192.168.1.180` |
-| `--smb-share` | default `bt` |
-| `--smb-dir` | default `Watch\123` |
-| `--smb-user` / `--smb-password` | NAS credentials |
-| `-o` | local path **or** full UNC / `smb://...` |
-| `--smb-test-only` | connect + list folder, then exit |
-
-## OneJav Cloudflare
-
-Uses Chromium via `zendriver`. If headless fails:
+## CLI (optional)
 
 ```bash
-xvfb-run -a python3 Down_Onejav.py -s 1 -e 3 --smb-user u --smb-password p
-# or
-python3 Down_Onejav.py --headed -s 1 -e 1 --smb-user u --smb-password p
+python3 Down_Sukebei.py --smb-test-only --smb-user USER --smb-password PASS
+python3 Down_Sukebei.py -s 1 -e 2 --smb-user USER --smb-password PASS
+python3 Down_Onejav.py -s 1 -e 3 --smb-user USER --smb-password PASS
 ```
+
+`storage.py` is optional shared helpers only; the Down_*.py files do not need it.
