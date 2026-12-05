@@ -1,32 +1,37 @@
-# mydownloder (Raspberry Pi / Thonny → SMB)
+# mydownloder (Raspberry Pi / Thonny → WebDAV)
 
-`Down_Sukebei.py` and `Down_Onejav.py` are **single-file** scripts (no `storage` import), so Thonny’s Run works.
+Saves `.torrent` files over **WebDAV** (no SMB).
 
-Default save path: `\\192.168.1.180\bt\Watch\123`
+Default folder URL: `http://192.168.1.180:5005/bt/Watch/123/`
 
-## Thonny setup
+## Synology WebDAV
 
-1. Open the `.py` file in Thonny  
-2. **Tools → Manage packages** install:
-   - Sukebei: `requests`, `beautifulsoup4`, `smbprotocol`
-   - OneJav: `smbprotocol`, `zendriver` (+ system Chromium)
-3. Edit the **Settings** block at the top (`SMB_USERNAME`, `SMB_PASSWORD`, pages, …)  
-4. Press **Run**
+1. Package Center → install **WebDAV Server** → enable HTTP (5005) and/or HTTPS (5006)
+2. URL form: `http://NAS_IP:5005/<share>/<folders>/`
 
-OneJav also needs Chromium on the Pi:
+## On the Pi
 
 ```bash
-sudo apt install -y chromium-browser
-# if headless CF fails:
-sudo apt install -y xvfb
+cd ~/Desktop
+# if using venv:
+source venv/bin/activate   # or: source .venv/bin/activate
+pip install requests beautifulsoup4 zendriver
+
+# download latest scripts
+curl -fsSL -o Down_Sukebei.py "https://raw.githubusercontent.com/snowmanleung1980/homeproject/cursor/torrent-scrapers-raspberry-pi-5b82/mydownloder/Down_Sukebei.py"
+curl -fsSL -o Down_Onejav.py "https://raw.githubusercontent.com/snowmanleung1980/homeproject/cursor/torrent-scrapers-raspberry-pi-5b82/mydownloder/Down_Onejav.py"
 ```
 
-## CLI (optional)
+Edit Settings at top of each script:
+
+```python
+WEBDAV_URL = "http://192.168.1.180:5005/bt/Watch/123/"
+WEBDAV_USERNAME = "Snowman"
+WEBDAV_PASSWORD = "your-password"
+```
+
+Test:
 
 ```bash
-python3 Down_Sukebei.py --smb-test-only --smb-user USER --smb-password PASS
-python3 Down_Sukebei.py -s 1 -e 2 --smb-user USER --smb-password PASS
-python3 Down_Onejav.py -s 1 -e 3 --smb-user USER --smb-password PASS
+python Down_Sukebei.py --test-only
 ```
-
-`storage.py` is optional shared helpers only; the Down_*.py files do not need it.

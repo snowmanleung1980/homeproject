@@ -2,13 +2,11 @@
 r"""
 OneJav torrent downloader for Thonny / Raspberry Pi.
 
-Press Run in Thonny. Files go to SMB \\192.168.1.180\bt\Watch\123
-
+Saves .torrent files over WebDAV (no SMB).
 Bypasses Cloudflare via zendriver (Chromium).
 
-Install in Thonny (Tools → Manage packages):
-  smbprotocol, zendriver
-Also install Chromium on the Pi: sudo apt install chromium-browser
+Thonny packages: requests, zendriver
+Also: sudo apt install chromium-browser
 """
 
 from __future__ import annotations
@@ -17,170 +15,114 @@ import argparse
 import asyncio
 import base64
 import os
-import re
 import sys
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urljoin
+
+import requests
 
 # ==================== Settings (edit these) ====================
-SMB_HOST = "192.168.1.180"
-SMB_SHARE = "bt"
-SMB_DIR = r"Watch\123"
-SMB_USERNAME = os.environ.get("SMB_USERNAME") or "guest"
-SMB_PASSWORD = os.environ.get("SMB_PASSWORD") or ""
+# Synology examples:
+#   http://192.168.1.180:5005/bt/Watch/123/
+#   https://192.168.1.180:5006/bt/Watch/123/
+WEBDAV_URL = os.environ.get("WEBDAV_URL") or "http://192.168.1.180:5005/bt/Watch/123/"
+WEBDAV_USERNAME = os.environ.get("WEBDAV_USERNAME") or "Snowman"
+WEBDAV_PASSWORD = os.environ.get("WEBDAV_PASSWORD") or ""
+
+LOCAL_DIR = ""  # e.g. "/home/kipi/Desktop/torrents"
 
 START_PAGE = 1
 END_PAGE = 10
 DELAY = 1.0
 PAGE_DELAY = 2.0
 MAX_DOWNLOADS = None
-SMB_TEST_ONLY = False
-HEADED = False  # True = show browser window
+WEBDAV_TEST_ONLY = False
+HEADED = False
 # ===============================================================
 
 BASE_URL = "https://onejav.com/new?page={}"
 
 
-@dataclass
-class SmbConfig:
-    host: str
-    share: str
-    directory: str
-    username: str
-    password: str
-
-    @property
-    def unc_dir(self) -> str:
-        base = f"\\\\{self.host}\\{self.share}"
-        rel = self.directory.strip().strip("\\").replace("/", "\\")
-        return f"{base}\\{rel}" if rel else base
-
-    def file_unc(self, filename: str) -> str:
-        return f"{self.unc_dir.rstrip(chr(92))}\\{filename}"
+def _dav_base() -> str:
+    return WEBDAV_URL if WEBDAV_URL.endswith("/") else WEBDAV_URL + "/"
 
 
-@dataclass
-class OutputTarget:
-    kind: str
-    display: str
-    local_path: Path | None = None
-    smb: SmbConfig | None = None
+def _dav_session() -> requests.Session:
+    s = requests.Session()
+    if WEBDAV_USERNAME:
+        s.auth = (WEBDAV_USERNAME, WEBDAV_PASSWORD)
+    s.verify = False
+    return s
 
 
-def _normalize_smb_unc(raw: str) -> str:
-    text = raw.strip()
-    if text.lower().startswith("smb:"):
-        text = text[4:]
-    text = text.replace("/", "\\")
-    while text.startswith("\\\\\\"):
-        text = text[1:]
-    if not text.startswith("\\\\"):
-        text = "\\\\" + text.lstrip("\\")
-    return text.replace("/", "\\")
+def dav_file_url(filename: str) -> str:
+    return urljoin(_dav_base(), quote(filename))
 
 
-def make_smb_target(
-    host: str = SMB_HOST,
-    share: str = SMB_SHARE,
-    directory: str = SMB_DIR,
-    username: str = SMB_USERNAME,
-    password: str = SMB_PASSWORD,
-) -> OutputTarget:
-    cfg = SmbConfig(host, share, directory, username, password)
-    return OutputTarget(kind="smb", display=cfg.unc_dir, smb=cfg)
+def connect_output(local_dir: str | None = None) -> str:
+    if local_dir:
+        path = Path(local_dir).expanduser()
+        path.mkdir(parents=True, exist_ok=True)
+        print(f"Local output ready: {path.resolve()}", flush=True)
+        return str(path)
 
-
-def make_local_target(path: str | Path) -> OutputTarget:
-    p = Path(path).expanduser()
-    return OutputTarget(kind="local", display=str(p), local_path=p)
-
-
-def parse_output(raw: str | None, username: str, password: str) -> OutputTarget:
-    if not raw:
-        return make_smb_target(username=username, password=password)
-    looks_smb = (
-        raw.lower().startswith("smb:")
-        or raw.startswith("\\\\")
-        or raw.startswith("//")
-        or re.match(r"^\d+\.\d+\.\d+\.\d+[\\/]", raw) is not None
-    )
-    if not looks_smb:
-        return make_local_target(raw)
-    unc = _normalize_smb_unc(raw)
-    parts = unc.lstrip("\\").split("\\")
-    if len(parts) < 2:
-        raise ValueError(f"Invalid SMB UNC: {raw}")
-    return make_smb_target(
-        host=parts[0],
-        share=parts[1],
-        directory="\\".join(parts[2:]),
-        username=username,
-        password=password,
-    )
-
-
-def connect_output(target: OutputTarget) -> None:
-    if target.kind == "local":
-        assert target.local_path is not None
-        target.local_path.mkdir(parents=True, exist_ok=True)
-        print(f"Local output ready: {target.local_path.resolve()}", flush=True)
-        return
-
-    import smbclient
-
-    assert target.smb is not None
-    cfg = target.smb
-    print(f"Connecting SMB {cfg.unc_dir}", flush=True)
-    print(f"  user: {cfg.username!r}", flush=True)
+    base = _dav_base()
+    print(f"Connecting WebDAV {base}", flush=True)
+    print(f"  user: {WEBDAV_USERNAME!r}", flush=True)
+    s = _dav_session()
     try:
-        smbclient.register_session(cfg.host, username=cfg.username, password=cfg.password)
-        try:
-            smbclient.makedirs(cfg.unc_dir, exist_ok=True)
-        except Exception:
-            if not smbclient.path.isdir(cfg.unc_dir):
-                raise
-        entries = sorted(smbclient.listdir(cfg.unc_dir))
-        preview = ", ".join(entries[:8]) + (" ..." if len(entries) > 8 else "")
-        print(
-            f"SMB OK — {len(entries)} item(s)"
-            + (f": {preview}" if preview else ""),
-            flush=True,
-        )
-    except Exception as exc:
+        r = s.request("PROPFIND", base, headers={"Depth": "0"}, timeout=20)
+        if r.status_code in (401, 403):
+            raise ConnectionError(
+                f"WebDAV auth failed ({r.status_code}). "
+                "Check WEBDAV_USERNAME / WEBDAV_PASSWORD."
+            )
+        if r.status_code == 404:
+            _dav_mkcol_parents(s, base)
+            r = s.request("PROPFIND", base, headers={"Depth": "0"}, timeout=20)
+        if r.status_code not in (200, 207, 301, 302):
+            raise ConnectionError(
+                f"WebDAV connect failed ({r.status_code}): {r.text[:200]}"
+            )
+        print("WebDAV OK", flush=True)
+        return "webdav"
+    except requests.RequestException as exc:
         raise ConnectionError(
-            f"SMB connect failed for {cfg.unc_dir}: {exc}. "
-            "Edit SMB_USERNAME / SMB_PASSWORD at the top of this script."
+            f"WebDAV connect failed for {base}: {exc}. "
+            "Enable WebDAV on the NAS; Synology often uses :5005 (http) or :5006 (https)."
         ) from exc
 
 
-def file_exists(target: OutputTarget, filename: str) -> bool:
-    if target.kind == "local":
-        assert target.local_path is not None
-        return (target.local_path / filename).exists()
-    import smbclient
+def _dav_mkcol_parents(session: requests.Session, folder_url: str) -> None:
+    from urllib.parse import urlparse
 
-    assert target.smb is not None
-    try:
-        return smbclient.path.exists(target.smb.file_unc(filename))
-    except Exception:
-        return False
+    parsed = urlparse(folder_url)
+    parts = [p for p in parsed.path.split("/") if p]
+    built = f"{parsed.scheme}://{parsed.netloc}"
+    for part in parts:
+        built = built.rstrip("/") + "/" + quote(part)
+        session.request("MKCOL", built + "/", timeout=15)
 
 
-def save_bytes(target: OutputTarget, filename: str, data: bytes) -> str:
-    if target.kind == "local":
-        assert target.local_path is not None
-        path = target.local_path / filename
+def file_exists(dest: str, filename: str) -> bool:
+    if dest != "webdav":
+        return (Path(dest) / filename).exists()
+    r = _dav_session().request("HEAD", dav_file_url(filename), timeout=15)
+    return r.status_code == 200
+
+
+def save_bytes(dest: str, filename: str, data: bytes) -> str:
+    if dest != "webdav":
+        path = Path(dest) / filename
         path.write_bytes(data)
         return str(path)
-    import smbclient
-
-    assert target.smb is not None
-    path = target.smb.file_unc(filename)
-    with smbclient.open_file(path, mode="wb") as fh:
-        fh.write(data)
-    return path
+    url = dav_file_url(filename)
+    r = _dav_session().put(url, data=data, timeout=60)
+    if r.status_code not in (200, 201, 204):
+        raise RuntimeError(f"WebDAV PUT failed ({r.status_code}) for {url}: {r.text[:200]}")
+    return url
 
 
 def _is_download_href(href: str) -> bool:
@@ -292,7 +234,7 @@ async def _download_via_fetch(page: Any, url: str, timeout_s: float = 45.0) -> b
 async def scrape_pages(
     start_page: int,
     end_page: int,
-    target: OutputTarget,
+    dest: str,
     delay: float = DELAY,
     page_delay: float = PAGE_DELAY,
     headless: bool = True,
@@ -314,7 +256,6 @@ async def scrape_pages(
         for page_no in range(start_page, end_page + 1):
             if max_downloads is not None and total >= max_downloads:
                 break
-
             print(f"--- Processing page {page_no} ---", flush=True)
             page = await browser.get(BASE_URL.format(page_no))
             await _wait_for_clearance(page)
@@ -325,24 +266,20 @@ async def scrape_pages(
             for torrent_url in links:
                 if max_downloads is not None and total >= max_downloads:
                     break
-
                 filename = torrent_url.rsplit("/", 1)[-1]
                 if not filename.endswith(".torrent"):
                     filename += ".torrent"
-
-                if file_exists(target, filename):
+                if file_exists(dest, filename):
                     print(f" -> Skip (exists): {filename}")
                     continue
-
                 try:
                     data = await _download_via_fetch(page, torrent_url)
-                    saved = save_bytes(target, filename, data)
+                    saved = save_bytes(dest, filename, data)
                     print(f" -> Saved: {saved} ({len(data)} bytes)", flush=True)
                     links_found += 1
                     total += 1
                 except Exception as exc:
                     print(f" -> Failed {filename}: {exc}")
-
                 try:
                     page = await browser.get(BASE_URL.format(page_no))
                     await _wait_for_clearance(page)
@@ -354,56 +291,57 @@ async def scrape_pages(
             await asyncio.sleep(page_delay)
     finally:
         await browser.stop()
-
     return total
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="OneJav → SMB (Thonny-safe single file)")
-    parser.add_argument("-s", "--start", type=int, default=START_PAGE)
-    parser.add_argument("-e", "--end", type=int, default=END_PAGE)
-    parser.add_argument("-o", "--output", default=None)
-    parser.add_argument("--smb-host", default=None)
-    parser.add_argument("--smb-share", default=None)
-    parser.add_argument("--smb-dir", default=None)
-    parser.add_argument("--smb-user", default=None)
-    parser.add_argument("--smb-password", default=None)
-    parser.add_argument("--smb-test-only", action="store_true", default=SMB_TEST_ONLY)
-    parser.add_argument("--delay", type=float, default=DELAY)
-    parser.add_argument("--page-delay", type=float, default=PAGE_DELAY)
-    parser.add_argument("--max", type=int, default=MAX_DOWNLOADS)
-    parser.add_argument("--headed", action="store_true", default=HEADED)
-    args, _unknown = parser.parse_known_args(argv)
+    p = argparse.ArgumentParser(description="OneJav → WebDAV")
+    p.add_argument("-s", "--start", type=int, default=START_PAGE)
+    p.add_argument("-e", "--end", type=int, default=END_PAGE)
+    p.add_argument("--webdav-url", default=None)
+    p.add_argument("--webdav-user", default=None)
+    p.add_argument("--webdav-password", default=None)
+    p.add_argument("-o", "--output", default=None)
+    p.add_argument("--test-only", action="store_true", default=WEBDAV_TEST_ONLY)
+    p.add_argument("--delay", type=float, default=DELAY)
+    p.add_argument("--page-delay", type=float, default=PAGE_DELAY)
+    p.add_argument("--max", type=int, default=MAX_DOWNLOADS)
+    p.add_argument("--headed", action="store_true", default=HEADED)
+    args, _ = p.parse_known_args(argv)
     return args
 
 
 def main(argv: list[str] | None = None) -> int:
+    global WEBDAV_URL, WEBDAV_USERNAME, WEBDAV_PASSWORD
+
+    try:
+        import urllib3
+
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    except Exception:
+        pass
+
     args = parse_args(argv)
+    if args.webdav_url:
+        WEBDAV_URL = args.webdav_url
+    if args.webdav_user is not None:
+        WEBDAV_USERNAME = args.webdav_user
+    if args.webdav_password is not None:
+        WEBDAV_PASSWORD = args.webdav_password
+
     if args.start < 1 or args.end < args.start:
         print("Invalid page range", file=sys.stderr)
         return 2
 
-    user = args.smb_user if args.smb_user is not None else SMB_USERNAME
-    password = args.smb_password if args.smb_password is not None else SMB_PASSWORD
-
+    local = args.output or LOCAL_DIR or None
     try:
-        if args.smb_host or args.smb_share or args.smb_dir:
-            target = make_smb_target(
-                host=args.smb_host or SMB_HOST,
-                share=args.smb_share or SMB_SHARE,
-                directory=args.smb_dir or SMB_DIR,
-                username=user,
-                password=password,
-            )
-        else:
-            target = parse_output(args.output, user, password)
-        connect_output(target)
+        dest = connect_output(local if local else None)
     except Exception as exc:
         print(f"Output connect failed: {exc}", file=sys.stderr)
         return 1
 
-    if args.smb_test_only:
-        print("SMB test only — exiting.")
+    if args.test_only:
+        print("WebDAV test only — exiting.")
         return 0
 
     try:
@@ -411,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
             scrape_pages(
                 args.start,
                 args.end,
-                target,
+                dest,
                 delay=args.delay,
                 page_delay=args.page_delay,
                 headless=not args.headed,
@@ -425,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Fatal: {exc}", file=sys.stderr)
         return 1
 
-    print(f"\nBatch complete. {total} file(s) saved to {target.display}")
+    print(f"\nBatch complete. {total} file(s) saved.")
     return 0
 
 
