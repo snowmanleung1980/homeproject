@@ -8,12 +8,14 @@
  *  2) Already-filled Field export (macros replaced with '') → XML cell writer
  *     into Sample ID cells for rows whose Description is non-empty.
  *
- * PDF upload rejected (scanned PDFs not parseable). PDF download → TODO MF-7.
+ * PDF upload rejected (scanned PDFs not parseable).
+ * PDF download: POST format=pdf (requires mb_pdf.php converter on host).
  */
 error_reporting(E_ALL);
 ini_set('display_errors', 0);
 
 require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/mb_pdf.php';
 use PhpOffice\PhpWord\TemplateProcessor;
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -82,6 +84,17 @@ if (!$parsed) {
     fail('Invalid first Sample ID. Example: W26090023 (prefix + digits).');
 }
 
+$format = strtolower(trim((string) ($_POST['format'] ?? 'docx')));
+if ($format !== 'docx' && $format !== 'pdf') {
+    fail('format must be docx or pdf.');
+}
+if ($format === 'pdf') {
+    $st = mb_pdf_status();
+    if (!$st['available']) {
+        fail('PDF conversion unavailable: ' . $st['hint'], 503);
+    }
+}
+
 if (empty($_FILES['file']) || !is_uploaded_file($_FILES['file']['tmp_name'])) {
     fail('No file uploaded. Prefer a Field-filled .docx.');
 }
@@ -97,7 +110,7 @@ $ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
 if ($ext === 'pdf') {
     fail(
         'PDF upload is not supported for Sample ID fill (scanned/image PDFs cannot be edited reliably). '
-        . 'Please upload the Field Word .docx instead. PDF download output is TODO MF-7.'
+        . 'Please upload the Field Word .docx instead. Output may still be PDF via format=pdf.'
     );
 }
 if ($ext !== 'docx') {
@@ -127,6 +140,22 @@ try {
 } catch (Throwable $e) {
     @unlink($work);
     fail('Lab fill error: ' . $e->getMessage(), 500);
+}
+
+if ($format === 'pdf') {
+    $workDir = dirname($work);
+    try {
+        $pdf = mb_pdf_convert($work, $workDir);
+    } catch (Throwable $e) {
+        @unlink($work);
+        fail('PDF conversion failed: ' . $e->getMessage(), 500);
+    }
+    $st = mb_pdf_status();
+    mb_pdf_stream($pdf, 'MB_Lab_SampleIDs.pdf', [
+        'X-MB-Lab-Mode'   => $result['mode'],
+        'X-MB-Lab-Count'  => (string) $result['count'],
+        'X-MB-Pdf-Engine' => (string) $st['engine'],
+    ], [$work]);
 }
 
 $outName = 'MB_Lab_SampleIDs.docx';
