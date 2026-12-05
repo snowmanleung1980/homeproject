@@ -43,7 +43,7 @@
   </p>
   <p class="warn">
     Scanned / image PDF uploads are rejected. Prefer Word from Field.
-    PDF download output waits for MF-7 (LibreOffice on NAS).
+    PDF download needs LibreOffice (soffice) on the NAS — button enables when available.
   </p>
 
   <label for="docxFile">Field Word (.docx)</label>
@@ -57,8 +57,8 @@
   <div id="idPreview" class="preview hidden"></div>
 
   <div class="row-btns">
-    <button class="btn btn-blue" id="btnWord" onclick="downloadWord()">Download Word with Sample IDs</button>
-    <button class="btn btn-gray" disabled title="TODO MF-7: docx→PDF on NAS">Download PDF (TODO MF-7)</button>
+    <button class="btn btn-blue" id="btnWord" onclick="downloadFilled('docx')">Download Word with Sample IDs</button>
+    <button class="btn btn-gray" id="btnPdf" disabled title="Checking PDF converter…">Download PDF</button>
   </div>
 
   <div id="msgArea" class="msg"></div>
@@ -126,7 +126,37 @@ function updatePreview() {
   box.textContent = 'Preview (first 5): ' + sample.join(', ') + ', …';
 }
 
-function downloadWord() {
+let pdfReady = false;
+
+function refreshPdfButton() {
+  const btn = $('btnPdf');
+  fetch('pdf_status.php', { cache: 'no-store' })
+    .then(r => r.json())
+    .then(st => {
+      pdfReady = !!st.available;
+      if (pdfReady) {
+        btn.disabled = false;
+        btn.className = 'btn btn-blue';
+        btn.title = 'Export PDF via ' + (st.engine || 'converter');
+        btn.textContent = 'Download PDF with Sample IDs';
+        btn.onclick = () => downloadFilled('pdf');
+      } else {
+        btn.disabled = true;
+        btn.className = 'btn btn-gray';
+        btn.title = st.hint || 'Install LibreOffice soffice on NAS';
+        btn.textContent = 'Download PDF (converter missing)';
+        btn.onclick = null;
+      }
+    })
+    .catch(() => {
+      pdfReady = false;
+      btn.disabled = true;
+      btn.title = 'Could not reach pdf_status.php';
+      btn.textContent = 'Download PDF (status error)';
+    });
+}
+
+function downloadFilled(format) {
   const f = $('docxFile').files[0];
   if (!f) { showError('Please choose a Field .docx file.'); return; }
   const lower = f.name.toLowerCase();
@@ -143,38 +173,54 @@ function downloadWord() {
     showError('Enter a valid first Sample ID (e.g. W26090023).');
     return;
   }
+  if (format === 'pdf' && !pdfReady) {
+    showError('PDF converter not available on this host. Use Word download, or install LibreOffice on NAS.');
+    return;
+  }
 
   const fd = new FormData();
   fd.append('file', f);
   fd.append('first_sample_id', parsed.raw);
+  fd.append('format', format === 'pdf' ? 'pdf' : 'docx');
 
-  showInfo('Filling Sample IDs…');
+  showInfo(format === 'pdf' ? 'Filling Sample IDs + converting PDF…' : 'Filling Sample IDs…');
   $('btnWord').disabled = true;
+  if ($('btnPdf')) $('btnPdf').disabled = true;
 
   fetch('fill_sample_ids.php', { method: 'POST', body: fd })
     .then(res => {
       if (!res.ok) return res.text().then(t => { throw new Error(t || ('HTTP ' + res.status)); });
-      const count = res.headers.get('X-MB-Lab-Count');
-      const mode  = res.headers.get('X-MB-Lab-Mode');
-      return res.blob().then(blob => ({ blob, count, mode }));
+      const count  = res.headers.get('X-MB-Lab-Count');
+      const mode   = res.headers.get('X-MB-Lab-Mode');
+      const engine = res.headers.get('X-MB-Pdf-Engine');
+      return res.blob().then(blob => ({ blob, count, mode, engine }));
     })
-    .then(({ blob, count, mode }) => {
+    .then(({ blob, count, mode, engine }) => {
       const base = (f.name || 'MB').replace(/\.docx$/i, '');
-      const fname = base + '-SampleIDs.docx';
+      const ext = format === 'pdf' ? 'pdf' : 'docx';
+      const fname = base + '-SampleIDs.' + ext;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = fname;
       document.body.appendChild(a); a.click(); a.remove();
       URL.revokeObjectURL(url);
-      const extra = count ? ` (${count} IDs, mode=${mode || '?'})` : '';
+      const bits = [];
+      if (count) bits.push(count + ' IDs');
+      if (mode) bits.push('mode=' + mode);
+      if (engine) bits.push(engine);
+      const extra = bits.length ? ' (' + bits.join(', ') + ')' : '';
       showInfo('Downloaded ' + fname + extra);
     })
     .catch(err => showError('Lab fill failed: ' + err.message))
-    .finally(() => { $('btnWord').disabled = false; });
+    .finally(() => {
+      $('btnWord').disabled = false;
+      refreshPdfButton();
+    });
 }
 
 updatePreview();
+refreshPdfButton();
 </script>
 </body>
 </html>
