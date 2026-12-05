@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Download .torrent files from onejav.com on Raspberry Pi / Linux.
+Download .torrent files from onejav.com → SMB watch folder on Raspberry Pi.
 
-OneJav sits behind Cloudflare. Plain requests/curl get 403.
-This script uses zendriver (real Chromium) + CDP Fetch interception
-to pass the challenge and capture torrent bytes.
+OneJav is behind Cloudflare; this uses zendriver (Chromium) + CDP Fetch
+to clear the challenge and capture torrent bytes.
+
+Edit the SMB_* defaults below, or pass --smb-user / --smb-password / -o.
 """
 
 from __future__ import annotations
@@ -16,8 +17,25 @@ import sys
 import time
 from typing import Any
 
-from storage import default_output_help, ensure_target, exists, parse_output_spec, write_bytes
+from storage import (
+    DEFAULT_SMB_DIR,
+    DEFAULT_SMB_HOST,
+    DEFAULT_SMB_PASSWORD,
+    DEFAULT_SMB_SHARE,
+    DEFAULT_SMB_USERNAME,
+    add_smb_arguments,
+    connect_output,
+    exists,
+    resolve_output_from_args,
+    write_bytes,
+)
 
+# ---- SMB destination (edit on the Pi; CLI/env override these) ----
+SMB_HOST = DEFAULT_SMB_HOST          # 192.168.1.180
+SMB_SHARE = DEFAULT_SMB_SHARE        # bt
+SMB_DIR = DEFAULT_SMB_DIR            # Watch\123
+SMB_USERNAME = DEFAULT_SMB_USERNAME  # guest / your NAS user
+SMB_PASSWORD = DEFAULT_SMB_PASSWORD  # set here or via --smb-password
 
 BASE_URL = "https://onejav.com/new?page={}"
 
@@ -132,7 +150,7 @@ async def _download_via_fetch(page: Any, url: str, timeout_s: float = 45.0) -> b
 async def scrape_pages(
     start_page: int,
     end_page: int,
-    output_spec: str,
+    target,
     delay: float = 1.0,
     page_delay: float = 2.0,
     headless: bool = True,
@@ -140,15 +158,11 @@ async def scrape_pages(
 ) -> int:
     import zendriver as zd
 
-    target = parse_output_spec(output_spec)
-    ensure_target(target)
-    print(f"Target: {target.display} ({target.kind})")
     print(f"Scraping pages {start_page}–{end_page} via Chromium (Cloudflare bypass)\n")
 
     browser = await zd.start(headless=headless, sandbox=False)
     total = 0
     try:
-        # Warm clearance once on page 1
         first = await browser.get(BASE_URL.format(start_page))
         await _wait_for_clearance(first)
         print("Cloudflare clearance OK")
@@ -179,13 +193,12 @@ async def scrape_pages(
                 try:
                     data = await _download_via_fetch(page, torrent_url)
                     saved = write_bytes(target, filename, data)
-                    print(f" -> Downloaded: {filename} ({len(data)} bytes) -> {saved}")
+                    print(f" -> Saved to SMB/local: {saved} ({len(data)} bytes)")
                     links_found += 1
                     total += 1
                 except Exception as exc:
                     print(f" -> Failed {filename}: {exc}")
 
-                # Return to listing so next fetch starts clean
                 try:
                     page = await browser.get(BASE_URL.format(page_no))
                     await _wait_for_clearance(page)
@@ -203,16 +216,13 @@ async def scrape_pages(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Scrape onejav.com torrents (Cloudflare-aware, Raspberry Pi)."
+        description=(
+            "OneJav → SMB (Cloudflare-aware). Default save: "
+            rf"\\{SMB_HOST}\{SMB_SHARE}\{SMB_DIR}"
+        )
     )
     parser.add_argument("-s", "--start", type=int, default=1, help="First page (default: 1)")
     parser.add_argument("-e", "--end", type=int, default=10, help="Last page (default: 10)")
-    parser.add_argument(
-        "-o",
-        "--output",
-        default=None,
-        help=default_output_help(),
-    )
     parser.add_argument("--delay", type=float, default=1.0, help="Seconds between downloads")
     parser.add_argument("--page-delay", type=float, default=2.0, help="Seconds between pages")
     parser.add_argument(
@@ -220,13 +230,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Show browser window (use if headless Cloudflare fails)",
     )
-    parser.add_argument(
-        "--max",
-        type=int,
-        default=None,
-        help="Stop after N successful downloads (optional)",
-    )
+    parser.add_argument("--max", type=int, default=None, help="Stop after N successful downloads")
+    add_smb_arguments(parser)
     return parser.parse_args(argv)
+
+
+def _apply_script_smb_defaults(args: argparse.Namespace) -> None:
+    if args.smb_user is None and SMB_USERNAME:
+        args.smb_user = SMB_USERNAME
+    if args.smb_password is None and SMB_PASSWORD:
+        args.smb_password = SMB_PASSWORD
+    if args.smb_host is None and args.output is None:
+        args.smb_host = SMB_HOST
+        args.smb_share = args.smb_share or SMB_SHARE
+        args.smb_dir = args.smb_dir or SMB_DIR
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -235,12 +252,25 @@ def main(argv: list[str] | None = None) -> int:
         print("Invalid page range: --start must be >= 1 and --end >= --start", file=sys.stderr)
         return 2
 
+    _apply_script_smb_defaults(args)
+
+    try:
+        target = resolve_output_from_args(args)
+        connect_output(target)
+    except Exception as exc:
+        print(f"Output connect failed: {exc}", file=sys.stderr)
+        return 1
+
+    if args.smb_test_only:
+        print("SMB test only — exiting.")
+        return 0
+
     try:
         total = asyncio.run(
             scrape_pages(
                 args.start,
                 args.end,
-                args.output,
+                target,
                 delay=args.delay,
                 page_delay=args.page_delay,
                 headless=not args.headed,
@@ -254,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Fatal: {exc}", file=sys.stderr)
         return 1
 
-    print(f"\nBatch complete. {total} new torrent file(s) saved.")
+    print(f"\nBatch complete. {total} new torrent file(s) saved to {target.display}")
     return 0
 
 
