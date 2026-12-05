@@ -131,11 +131,59 @@ function mb_pdf_word_available() {
 }
 
 /**
+ * Optional Gotenberg base URL from pdf_config.local.php / env (NAS Docker path).
+ */
+function mb_pdf_gotenberg_url() {
+    $env = getenv('MB_PDF_GOTENBERG_URL');
+    if (is_string($env) && trim($env) !== '') {
+        return rtrim(trim($env), '/');
+    }
+    $cfg = mb_pdf_config();
+    if (!empty($cfg['gotenberg_url']) && is_string($cfg['gotenberg_url'])) {
+        return rtrim(trim($cfg['gotenberg_url']), '/');
+    }
+    return 'http://127.0.0.1:3100';
+}
+
+/**
+ * True when Gotenberg (LibreOffice HTTP) answers /health.
+ */
+function mb_pdf_gotenberg_up() {
+    $url = mb_pdf_gotenberg_url() . '/health';
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_TIMEOUT => 2,
+        ]);
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        return $code >= 200 && $code < 300 && is_string($body) && $body !== '';
+    }
+    $ctx = stream_context_create(['http' => ['timeout' => 2, 'ignore_errors' => true]]);
+    $body = @file_get_contents($url, false, $ctx);
+    return is_string($body) && $body !== '' && strpos($body, 'up') !== false;
+}
+
+/**
  * @return array{available:bool,engine:?string,detail:string,hint:string,candidates:list<string>}
  */
 function mb_pdf_status() {
     $soffice = mb_pdf_find_soffice();
     if ($soffice) {
+        $isWrapper = (bool) preg_match('/soffice\.sh$/i', $soffice);
+        // Synology wrapper talks to Gotenberg; require /health so UI stays disabled until container is up.
+        if ($isWrapper && !mb_pdf_gotenberg_up()) {
+            return [
+                'available'  => false,
+                'engine'     => null,
+                'detail'     => 'Wrapper found but Gotenberg is down: ' . mb_pdf_gotenberg_url(),
+                'hint'       => 'Start Container Manager project /volume1/docker/mb-libreoffice (mb-gotenberg on 127.0.0.1:3100), or run install.sh as root via Task Scheduler. See docs/nas-libreoffice-install.md.',
+                'candidates' => mb_pdf_soffice_candidates(),
+            ];
+        }
         return [
             'available'  => true,
             'engine'     => 'soffice',
