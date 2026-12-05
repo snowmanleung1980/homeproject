@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>MB Field Form</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:12px;background:#f2f2f7;color:#1c1c1e;font-size:15px}
+  h1{font-size:1.2rem;margin:0 0 10px}
+  h3{margin:0 0 8px;color:#1c1c1e;border-bottom:1px solid #e5e5ea;padding-bottom:6px;font-size:1rem}
+  h4{margin:14px 0 6px;font-size:.9rem;color:#444}
+  .card{background:#fff;padding:14px;border-radius:12px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .full{grid-column:span 2}
+  label{font-size:12px;font-weight:600;color:#666;display:block;margin:6px 0 3px}
+  input,select,textarea,button{font-size:15px;width:100%;padding:9px;border:1px solid #d1d1d6;border-radius:8px;background:#fff;font-family:inherit}
+  input:disabled,input[readonly]{background:#e5e5ea;color:#555}
+  textarea{resize:vertical;min-height:70px;font-family:monospace;font-size:13px}
+  .btn{color:#fff;font-weight:600;border:none;cursor:pointer;padding:11px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .btn-blue{background:#007aff}.btn-green{background:#2a8a4a}.btn-orange{background:#c67200}.btn-purple{background:#7034a0}.btn-red{background:#b03030}.btn-gray{background:#6b7280}
+  .btn:active:not(:disabled){opacity:.7}
+  .row-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .row-btns .btn{flex:1 1 45%;min-width:120px}
+  .add-row{display:flex;gap:6px}
+  .add-row>*{flex:1}
+  .add-row button{flex:0 0 80px;background:#e5e5ea;color:#007aff;font-weight:bold;border:none;border-radius:8px;padding:9px}
+  .sect{border:1px solid #eee;border-radius:10px;padding:10px;margin-top:10px;background:#fafafa}
+  table{width:100%;border-collapse:collapse;margin-top:10px;font-size:.82rem}
+  th,td{border:1px solid #ddd;padding:3px 4px;text-align:left}
+  th{background:#eef3f8}
+  td input{padding:5px;font-size:13px;border:1px solid #d8d8dc}
+  .del-btn{background:#ffe5e5;color:#b03030;border:none;border-radius:6px;padding:6px;font-weight:bold;cursor:pointer;width:auto}
+  .msg{padding:8px;border-radius:6px;margin-top:10px;font-size:.88rem;display:none}
+  .msg.err{background:#ffe5e5;color:#b03030;display:block}
+  .msg.ok{background:#e2f5e6;color:#1f6a32;display:block}
+  .hint{font-size:11px;color:#888;margin:2px 0 0}
+  .note{font-size:12px;color:#555;background:#eef3f8;border-radius:8px;padding:8px;margin-top:8px}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+
+<h1>MB Field Form</h1>
+
+<!-- Job Info -->
+<div class="card">
+  <h3>Job Information</h3>
+  <div class="grid">
+    <div><label>Job Number</label><input id="jobNum" placeholder="請輸入"></div>
+    <div><label>Sampling Date</label><input id="sampDate" type="date"></div>
+    <div class="full"><label>Client</label><input id="client" placeholder="請輸入"></div>
+    <div class="full"><label>Sample Location / Address</label><input id="sampLoc" placeholder="請輸入 (e.g. YL)"></div>
+    <div id="equipWrap" class="full hidden">
+      <label>Equipment no. (SAS)</label>
+      <input id="equipment" placeholder="Equipment number">
+    </div>
+    <div id="clientRefWrap" class="full hidden">
+      <label>Client Ref. Number (MB2 / settle plate)</label>
+      <input id="clientRef" placeholder="Client Ref. Number">
+    </div>
+  </div>
+</div>
+
+<!-- Sampler Settings -->
+<div class="card">
+  <h3>Sampler Settings</h3>
+  <div class="grid">
+    <div class="full">
+      <label>Type of Sampler</label>
+      <select id="samplerType" onchange="onSamplerChange()">
+        <option value="" disabled selected>--請選擇--</option>
+        <option value="qt30">Quick Take 30 BioStage (×28.3 L/min)</option>
+        <option value="mb2">MB2 (×100 L/min)</option>
+        <option value="sas">SAS High Flow (×180 L/min)</option>
+        <option value="settle">settle plate (no flow; Vol = sampling time)</option>
+      </select>
+    </div>
+    <div>
+      <label id="timeLabel">Sampling Time (min)</label>
+      <select id="sampTime" onchange="calculateVol()">
+        <option value="" disabled selected>--選擇--</option>
+      </select>
+    </div>
+    <div>
+      <label id="volLabel">Vol of Air Sampled (L)</label>
+      <input id="volAir" readonly>
+    </div>
+    <div class="full">
+      <label>Whole Day? (A-D)  →  控制 ONE / FOUR(A-D)</label>
+      <select id="wholeDay">
+        <option value="" disabled selected>--選擇--</option>
+        <option value="Y">Y (FOUR: A,B,C,D)</option>
+        <option value="N">N (ONE)</option>
+      </select>
+    </div>
+  </div>
+  <p id="samplerHint" class="hint"></p>
+  <p class="note">Template: <span id="tplName">—</span>. Field export leaves Sample ID blank (Lab fills later).</p>
+</div>
+
+<!-- Sample List Generator -->
+<div class="card">
+  <h3>Sample List Generator</h3>
+
+  <div class="sect">
+    <h4 style="margin-top:0">① SP Range</h4>
+    <div class="grid">
+      <div><label>SP From</label><select id="spFrom"></select></div>
+      <div><label>SP To</label><select id="spTo"></select></div>
+      <div><label>Exclude From (Optional)</label><select id="exFrom"><option value="">-- None --</option></select></div>
+      <div><label>Exclude To (Optional)</label><select id="exTo"><option value="">-- None --</option></select></div>
+    </div>
+    <button class="btn btn-blue" style="margin-top:10px" onclick="addSPRange()">Add SP Range to List</button>
+  </div>
+
+  <div class="sect">
+    <h4 style="margin-top:0">② Custom Prefix</h4>
+    <div class="grid">
+      <div class="full"><label>Custom Prefix</label><input id="customPrefix" placeholder="e.g. AIR / BLK / OUT-"></div>
+      <div>
+        <label>需要編號?</label>
+        <select id="customNum" onchange="toggleCount()">
+          <option value="N" selected>N (只用前綴)</option>
+          <option value="Y">Y (加編號 01,02…)</option>
+        </select>
+      </div>
+      <div>
+        <label>編號數量 (Count)</label>
+        <input id="customCount" type="number" min="1" value="1" disabled>
+      </div>
+    </div>
+    <p class="hint">編號會自動補零 (01, 02, …)。</p>
+    <button class="btn btn-blue" style="margin-top:8px" onclick="addCustom()">Add Custom to List</button>
+  </div>
+
+  <div class="sect">
+    <h4 style="margin-top:0">③ DP List</h4>
+    <div class="add-row" style="margin-bottom:6px">
+      <select id="dpPrefix">
+        <option value="" disabled selected>--字首--</option>
+        <option value="DP1-">DP1-</option>
+        <option value="DP2-">DP2-</option>
+        <option value="DP3-">DP3-</option>
+        <option value="DP4-">DP4-</option>
+      </select>
+      <select id="dpSpTarget"></select>
+      <button onclick="addDP()">暫存</button>
+    </div>
+    <textarea id="dpList" placeholder="每行一筆，例如: DP1-SP05"></textarea>
+    <button class="btn btn-blue" style="margin-top:8px" onclick="addDPList()">Add DP List to List</button>
+  </div>
+
+  <div class="sect">
+    <h4 style="margin-top:0">④ O.A. / F.B.</h4>
+    <div class="row-btns" style="margin-top:0">
+      <button class="btn btn-purple" onclick="addOA()">Add O.A. (含流量／時間)</button>
+      <button class="btn btn-gray" onclick="addFB()">Add F.B. (Vol = --)</button>
+    </div>
+  </div>
+
+  <div class="row-btns">
+    <button class="btn btn-green"  onclick="addEmptyRow()">Add Empty Row</button>
+    <button class="btn btn-orange" onclick="downloadLabelXls()">Download Labels.xlsx</button>
+    <button class="btn btn-blue"   onclick="downloadWordReport()">Download Word Form</button>
+    <button class="btn btn-gray"   disabled title="TODO MF-7: docx→PDF on NAS">Download PDF (TODO MF-7)</button>
+    <button class="btn btn-red"    onclick="clearList()">Clear List</button>
+  </div>
+
+  <div id="msgArea" class="msg"></div>
+  <div id="listOut"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+const SUFFIXES = ["(A)","(B)","(C)","(D)"];
+const SP_LIST  = Array.from({length:28}, (_,i)=>"SP"+String(i+1).padStart(2,'0'));
+
+/** Sampler catalogue — keys match fill_form.php */
+const SAMPLERS = {
+  qt30: {
+    label: "Quick Take 30 BioStage",
+    rate: 28.3,
+    template: "F-TBC-QT30-3.docx",
+    formSampler: "Quick Take 30 BioStage, 400 Holes Impactor",
+    settle: false
+  },
+  mb2: {
+    label: "MB2",
+    rate: 100,
+    template: "F-ABC-3.docx",
+    formSampler: "MB2",
+    settle: false
+  },
+  sas: {
+    label: "SAS High Flow",
+    rate: 180,
+    template: "F-TBC-8.docx",
+    formSampler: "SAS Super ISO180, 219 Holes",
+    settle: false
+  },
+  settle: {
+    label: "settle plate",
+    rate: null,
+    template: "F-ABC-3.docx",
+    formSampler: "Settle plate",
+    settle: true
+  }
+};
+
+// Rows are {desc, vol}; sid stays empty on field export.
+let currentSamples = [];
+let currentJob = {};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const msg = (t,err) => {
+  const m = $('msgArea');
+  m.className = 'msg ' + (err?'err':'ok');
+  m.textContent = t;
+  if(!err) setTimeout(()=>{ m.className='msg'; m.textContent=''; }, 4000);
+};
+const showError = m => msg(m,true);
+const showInfo  = m => msg(m,false);
+const clean = s => (s||"x").replace(/[\\/:*?"<>|]/g,"_").replace(/\s+/g,"_");
+
+function populateSPSelects(){
+  ['spFrom','spTo','dpSpTarget'].forEach(id=>{
+    const sel = $(id);
+    sel.innerHTML = '<option value="" disabled selected>--選擇SP--</option>';
+    SP_LIST.forEach(sp => sel.add(new Option(sp,sp)));
+  });
+  ['exFrom','exTo'].forEach(id=>{
+    const sel = $(id);
+    sel.innerHTML = '<option value="">-- None --</option>';
+    SP_LIST.forEach(sp => sel.add(new Option(sp,sp)));
+  });
+  const st = $('sampTime');
+  st.innerHTML = '<option value="" disabled selected>--選擇--</option>';
+  for(let m=1;m<=10;m++) st.add(new Option(m + ' min', m));
+}
+
+function selectedSampler(){
+  const key = $('samplerType').value;
+  return key && SAMPLERS[key] ? { key, ...SAMPLERS[key] } : null;
+}
+
+function onSamplerChange(){
+  const s = selectedSampler();
+  $('equipWrap').classList.toggle('hidden', !(s && s.key === 'sas'));
+  $('clientRefWrap').classList.toggle('hidden', !(s && (s.key === 'mb2' || s.key === 'settle')));
+  $('tplName').textContent = s ? s.template : '—';
+  if(s && s.settle){
+    $('volLabel').textContent = 'Vol column (prints sampling time)';
+    $('timeLabel').textContent = 'Sampling Time (printed in Vol)';
+    $('samplerHint').textContent = 'Settle plate: no flow rate. Vol column prints the sampling time text (e.g. "5 min").';
+  } else if(s){
+    $('volLabel').textContent = 'Vol of Air Sampled (L)';
+    $('timeLabel').textContent = 'Sampling Time (min)';
+    $('samplerHint').textContent = `Flow ${s.rate} L/min → Vol = time × ${s.rate}.`;
+  } else {
+    $('volLabel').textContent = 'Vol of Air Sampled (L)';
+    $('timeLabel').textContent = 'Sampling Time (min)';
+    $('samplerHint').textContent = '';
+  }
+  calculateVol();
+}
+
+function calculateVol(){
+  const s = selectedSampler();
+  const t = parseFloat($('sampTime').value);
+  if(!s || !t){ $('volAir').value=''; return; }
+  if(s.settle){
+    $('volAir').value = t + ' min';
+    return;
+  }
+  const v = t * s.rate;
+  $('volAir').value = Number.isInteger(v) ? String(v) : v.toFixed(1);
+}
+
+function toggleCount(){
+  $('customCount').disabled = ($('customNum').value !== 'Y');
+}
+
+function addDP(){
+  const p = $('dpPrefix').value, t = $('dpSpTarget').value;
+  if(!p || !t) return;
+  const ta = $('dpList');
+  const cur = ta.value.trim();
+  const item = p + t;
+  if(cur.split('\n').map(s=>s.trim()).includes(item)) return;
+  ta.value = cur ? (cur + "\n" + item) : item;
+}
+
+function getJob(){
+  const s = selectedSampler();
+  return {
+    jobNumber:   $('jobNum').value.trim(),
+    client:      $('client').value.trim(),
+    date:        $('sampDate').value,
+    location:    $('sampLoc').value.trim(),
+    equipment:   $('equipment').value.trim(),
+    clientRef:   $('clientRef').value.trim(),
+    samplerKey:  s ? s.key : '',
+    samplerType: s ? s.formSampler : '',
+    template:    s ? s.template : '',
+    volAir:      $('volAir').value,
+    wholeDay:    $('wholeDay').value
+  };
+}
+
+function pushWithSuffix(arr, base, vol, wholeDay){
+  if(wholeDay === "Y") SUFFIXES.forEach(sfx => arr.push({desc: base+sfx, vol}));
+  else arr.push({desc: base, vol});
+}
+
+function renderList(){
+  currentJob = getJob();
+  if(!currentSamples.length){ $('listOut').innerHTML=''; return; }
+  const volHead = (currentJob.samplerKey === 'settle') ? 'Vol / Time' : 'Vol (L)';
+  let html = `<p style="margin-top:10px"><b>${currentSamples.length}</b> samples — edit Description / Vol; Sample ID blank on Word export.</p>`;
+  html += `<table><tr><th>#</th><th>Description</th><th>${volHead}</th><th></th></tr>`;
+  currentSamples.forEach((s,i)=>{
+    html += `<tr>
+      <td>${i+1}</td>
+      <td><input class="ed-desc" value="${esc(s.desc)}"></td>
+      <td><input class="ed-vol" value="${esc(s.vol)}"></td>
+      <td><button class="del-btn" onclick="removeRow(${i})">✕</button></td>
+    </tr>`;
+  });
+  html += '</table>';
+  $('listOut').innerHTML = html;
+}
+
+function syncFromTable(){
+  const descs = document.querySelectorAll('.ed-desc');
+  const vols  = document.querySelectorAll('.ed-vol');
+  if(!descs.length) return;
+  const arr = [];
+  descs.forEach((el,i)=>{
+    const desc = el.value.trim();
+    const vol = vols[i] ? vols[i].value.trim() : '';
+    if(desc !== '' || vol !== '') arr.push({desc, vol});
+  });
+  currentSamples = arr;
+}
+
+function removeRow(i){
+  syncFromTable();
+  currentSamples.splice(i,1);
+  renderList();
+}
+
+function addEmptyRow(){
+  syncFromTable();
+  currentSamples.push({desc:'', vol: $('volAir').value || ''});
+  renderList();
+}
+
+function requireWholeDay(){
+  if(!getJob().wholeDay){ showError("請先選擇 Whole Day (ONE / FOUR)。"); return false; }
+  return true;
+}
+
+function addSPRange(){
+  syncFromTable();
+  const job = getJob();
+  if(!requireWholeDay()) return;
+  const spFrom=$('spFrom').value, spTo=$('spTo').value;
+  const exFrom=$('exFrom').value, exTo=$('exTo').value;
+  if(!spFrom || !spTo){ showError("請選擇 SP From / SP To。"); return; }
+  const fromNum=parseInt(spFrom.replace('SP',''),10);
+  const toNum=parseInt(spTo.replace('SP',''),10);
+  if(fromNum>toNum){ showError("SP From > SP To！"); return; }
+  let exF = exFrom?parseInt(exFrom.replace('SP',''),10):-1;
+  let exT = exTo?parseInt(exTo.replace('SP',''),10):-1;
+  if(exF!==-1 && exT===-1) exT=exF;
+  if(exF===-1 && exT!==-1) exF=exT;
+  const add=[];
+  for(let i=fromNum;i<=toNum;i++){
+    if(exF!==-1 && i>=exF && i<=exT) continue;
+    pushWithSuffix(add, "SP"+String(i).padStart(2,'0'), job.volAir, job.wholeDay);
+  }
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added ${add.length} SP sample(s).`);
+}
+
+function addCustom(){
+  syncFromTable();
+  const job = getJob();
+  if(!requireWholeDay()) return;
+  const prefix = $('customPrefix').value.trim();
+  const needNum = $('customNum').value;
+  const count = parseInt($('customCount').value,10);
+  if(!prefix){ showError("請輸入 Custom Prefix。"); return; }
+  const add=[];
+  if(needNum === "Y"){
+    if(!count || count<1){ showError("請輸入編號數量 (Count)。"); return; }
+    for(let i=1;i<=count;i++){
+      pushWithSuffix(add, prefix + String(i).padStart(2,'0'), job.volAir, job.wholeDay);
+    }
+  } else {
+    pushWithSuffix(add, prefix, job.volAir, job.wholeDay);
+  }
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added ${add.length} custom sample(s).`);
+}
+
+function addDPList(){
+  syncFromTable();
+  const job = getJob();
+  if(!requireWholeDay()) return;
+  const dps = $('dpList').value.split('\n').map(s=>s.trim()).filter(s=>s!=='');
+  if(!dps.length){ showError("DP List 是空的。"); return; }
+  const add=[];
+  dps.forEach(dp => pushWithSuffix(add, dp, job.volAir, job.wholeDay));
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added ${add.length} DP sample(s).`);
+}
+
+function addOA(){
+  syncFromTable();
+  const job = getJob();
+  if(!requireWholeDay()) return;
+  const add=[];
+  pushWithSuffix(add, "OA", job.volAir, job.wholeDay);
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added O.A. (${add.length}).`);
+}
+
+function addFB(){
+  syncFromTable();
+  const job = getJob();
+  if(!requireWholeDay()) return;
+  const add=[];
+  pushWithSuffix(add, "FB", "--", job.wholeDay);
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added F.B. (${add.length}).`);
+}
+
+function clearList(){
+  syncFromTable();
+  if(!currentSamples.length){ showInfo("List 已經是空的。"); return; }
+  currentSamples = [];
+  $('listOut').innerHTML = '';
+  showInfo("List cleared.");
+}
+
+function downloadLabelXls(){
+  syncFromTable();
+  if(!currentSamples.length){ showError("List 是空的，請先新增樣本！"); return; }
+  if(typeof XLSX === "undefined"){ showError("XLSX library not loaded. Check internet connection."); return; }
+
+  currentJob = getJob();
+  const loc  = currentJob.location || "";
+  const date = currentJob.date || "";
+
+  const aoa = [["SP","Location","Date"]];
+  currentSamples.forEach(s => aoa.push([s.desc, loc, date]));
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:14},{wch:14},{wch:12}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Labels");
+
+  const dateStr = date.replace(/-/g,"") || "NoDate";
+  const locStr  = clean(loc) || "NoLoc";
+  const fname = `${dateStr}-${locStr}-Labels.xlsx`;
+  XLSX.writeFile(wb, fname);
+  showInfo(`Downloaded ${fname} (${currentSamples.length} labels).`);
+}
+
+function downloadWordReport(){
+  syncFromTable();
+  if(!currentSamples.length){ showError("List 是空的，請先新增樣本！"); return; }
+
+  currentJob = getJob();
+  if(!currentJob.samplerKey){ showError("請先選擇 Type of Sampler。"); return; }
+
+  const payload = {
+    job_number:  currentJob.jobNumber,
+    date:        currentJob.date,
+    client:      currentJob.client,
+    sampler:     currentJob.samplerType,
+    sampler_key: currentJob.samplerKey,
+    location:    currentJob.location,
+    equipment:   currentJob.equipment,
+    client_ref:  currentJob.clientRef,
+    samples:     currentSamples.map(s => ({ desc: s.desc, vol: s.vol, sid: "" }))
+  };
+
+  showInfo("Generating Word form...");
+
+  fetch('fill_form.php', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  .then(res => {
+    if(!res.ok) return res.text().then(t => { throw new Error(t); });
+    return res.blob();
+  })
+  .then(blob => {
+    const dateStr = (currentJob.date || "NoDate").replace(/-/g,"");
+    const locStr  = clean(currentJob.location) || "NoLoc";
+    const key     = currentJob.samplerKey || "mb";
+    const fname   = `${dateStr}-${locStr}-${key}.docx`;
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+
+    showInfo(`Downloaded ${fname} (${currentSamples.length} samples).`);
+  })
+  .catch(err => showError("Word 產生失敗：" + err.message));
+}
+
+populateSPSelects();
+toggleCount();
+$('sampDate').valueAsDate = new Date();
+onSamplerChange();
+</script>
+</body>
+</html>
