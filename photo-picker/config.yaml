@@ -56,7 +56,7 @@ dup:
 aesthetic:
   enabled: true
   model: vit_l_14      # 鎖定 vit_l_14；runtime 變更不改此名（file_cache 繼續有效）
-  runtime: pytorch     # pytorch | onnx（一鍵回退 pytorch；onnx 須過對齊閘門才可當預設）
+  runtime: onnx        # 預設 onnx；缺檔／ORT 失敗／parity < 門檻 → 警告並回退 pytorch（不中止批次）
   onnx_parity_min_cos: 0.999
   threads: 6           # 使用的 CPU 執行緒 (調低可讓筆電更順)
   batch: 8

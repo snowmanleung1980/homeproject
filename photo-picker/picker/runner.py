@@ -537,13 +537,19 @@ class Runner:
         b = conn.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
         model = b["model"] or self.cfg["lmstudio"]["model"]
         vlm = VLM(self.cfg)
+        prompt_hash = vlm.prompt_hash
         where = """batch_id=? AND ((cand=1 AND dup_of IS NULL) OR manual=1) AND reject_reason IS NULL
                    AND vlm_score IS NULL AND vlm_tries<3"""
-        # 快取裡已有同一個模型的 AI 分數 -> 直接套用
+        # 快取命中: fp + vlm_model + vlm_prompt_hash 皆相符才套用
         with conn:
             for r in conn.execute(f"SELECT id, fp FROM photos WHERE {where} AND fp IS NOT NULL", (bid,)).fetchall():
                 h = cache.get(conn, r["fp"])
-                if h is not None and h["vlm_model"] == model and h["vlm_score"] is not None:
+                if (
+                    h is not None
+                    and h["vlm_model"] == model
+                    and h["vlm_prompt_hash"] == prompt_hash
+                    and h["vlm_score"] is not None
+                ):
                     conn.execute(
                         "UPDATE photos SET vlm_score=?, vlm_json=?, vlm_error=NULL WHERE id=?",
                         (h["vlm_score"], h["vlm_json"], r["id"]),
@@ -572,7 +578,7 @@ class Runner:
                         (score, js_text, pid),
                     )
                     if row["fp"]:
-                        cache.put_vlm(conn, row["fp"], model, score, js_text)
+                        cache.put_vlm(conn, row["fp"], model, score, js_text, prompt_hash)
                 self.stage_done += 1
                 self.message = ""
             except (httpx.ConnectError, httpx.ConnectTimeout):

@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS file_cache (
     ts REAL, width INTEGER, height INTEGER, orig_long INTEGER,
     blur REAL, brightness REAL, faces INTEGER, phash TEXT, tech_score REAL,
     aes_model TEXT, aesthetic REAL, emb BLOB,
-    vlm_model TEXT, vlm_score REAL, vlm_json TEXT,
+    vlm_model TEXT, vlm_prompt_hash TEXT, vlm_score REAL, vlm_json TEXT,
     updated REAL
 );
 CREATE TABLE IF NOT EXISTS index_roots (path TEXT PRIMARY KEY, last_scan REAL, last_count INTEGER);
@@ -94,7 +94,7 @@ def connect(path: str) -> sqlite3.Connection:
     return conn
 
 
-def init_db(path: str) -> None:
+def init_db(path: str, cfg: dict | None = None) -> None:
     conn = connect(path)
     with conn:
         conn.executescript(SCHEMA)
@@ -109,6 +109,34 @@ def init_db(path: str) -> None:
         for col, typ in (("sim", "REAL"), ("keep_n", "INTEGER")):
             if col not in bcols:
                 conn.execute(f"ALTER TABLE batches ADD COLUMN {col} {typ}")
+        # Phase A: file_cache VLM cache key = fp + vlm_model + vlm_prompt_hash
+        fcols = {r["name"] for r in conn.execute("PRAGMA table_info(file_cache)")}
+        for col, typ in (("vlm_model", "TEXT"), ("vlm_prompt_hash", "TEXT")):
+            if col not in fcols:
+                conn.execute(f"ALTER TABLE file_cache ADD COLUMN {col} {typ}")
+        # Backfill NULL model/prompt_hash on rows that already have VLM scores
+        from .vlm import vlm_prompt_hash
+
+        ph = vlm_prompt_hash()
+        model = None
+        if cfg and isinstance(cfg.get("lmstudio"), dict):
+            model = cfg["lmstudio"].get("model")
+        if not model:
+            try:
+                from .config import load_config
+
+                model = load_config().get("lmstudio", {}).get("model")
+            except Exception:  # noqa: BLE001
+                model = None
+        model = model or "qwen2.5-vl-7b-instruct"
+        conn.execute(
+            """UPDATE file_cache
+               SET vlm_model=COALESCE(vlm_model, ?),
+                   vlm_prompt_hash=COALESCE(vlm_prompt_hash, ?)
+               WHERE vlm_score IS NOT NULL
+                 AND (vlm_model IS NULL OR vlm_prompt_hash IS NULL)""",
+            (model, ph),
+        )
         # 程式上次異常結束時, 把執行中的批次改為已停止, 可再按「開始」續跑
         conn.execute("UPDATE batches SET status='stopped' WHERE status IN ('running','paused')")
     conn.close()

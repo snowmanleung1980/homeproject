@@ -92,8 +92,8 @@ def put_aesthetic(conn, fp: str, model: str, score: float, emb_blob) -> None:
     )
 
 
-def put_vlm(conn, fp: str, model: str, score: float, vlm_json: str) -> None:
+def put_vlm(conn, fp: str, model: str, score: float, vlm_json: str, prompt_hash: str | None = None) -> None:
     conn.execute(
-        "UPDATE file_cache SET vlm_model=?, vlm_score=?, vlm_json=?, updated=? WHERE fp=?",
-        (model, score, vlm_json, time.time(), fp),
+        "UPDATE file_cache SET vlm_model=?, vlm_prompt_hash=?, vlm_score=?, vlm_json=?, updated=? WHERE fp=?",
+        (model, prompt_hash, score, vlm_json, time.time(), fp),
     )
