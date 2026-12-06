@@ -360,34 +360,50 @@ class Runner:
                     continue
 
                 futs = [(r, ex.submit(process_one, dict(r), self.cfg)) for r in leaders]
+                # Rank 6: 累積 write_batch 筆再一次 BEGIN IMMEDIATE commit（非每 Leader 一交易）
+                pending: list[tuple] = []
+
+                def _flush_prep_writes() -> None:
+                    if not pending:
+                        return
+                    flushed: list[tuple] = []
+                    with conn:
+                        for row, res, is_new, decode, pid, fp in pending:
+                            cols = ",".join(f"{k}=?" for k in res)
+                            if is_new and res.get("fp") and res.get("status") == "prepped":
+                                cache.put_analysis(conn, res["fp"], res)
+                            conn.execute(f"UPDATE photos SET {cols} WHERE id=?", (*res.values(), pid))
+                            n_bulk = 0
+                            if leader_follower and fp and res.get("status") == "prepped":
+                                n_bulk = self._bulk_copy_followers(conn, bid, fp, pid, res)
+                            flushed.append((row, res, is_new, decode, n_bulk))
+                    for row, res, is_new, decode, n_bulk in flushed:
+                        self.stats["prep_leaders"] += 1
+                        self.stats["prep_followers_bulk"] += n_bulk
+                        if decode == "preview":
+                            self.stats["preview_hit"] += 1
+                        elif decode == "full":
+                            self.stats["full_decode"] += 1
+                        elif decode == "video_frames":
+                            self.stats["video_prep"] += 1
+                        elif decode == "error" and res.get("status") == "error":
+                            # 僅統計影片失敗 (副檔名); 照片 error 不計入 video_prep_error
+                            if is_video(row["path"] or "", self.cfg):
+                                self.stats["video_prep_error"] += 1
+                        self.stage_done += 1 + n_bulk
+                        self.cache_hits += 0 if is_new else (1 if res.get("status") == "prepped" else 0)
+                    pending.clear()
+
                 for row, fut in futs:
                     res = fut.result()
                     is_new = res.pop("_new", False)
                     decode = res.pop("_decode", None)
                     pid = row["id"]
                     fp = res.get("fp") or row["fp"]
-                    cols = ",".join(f"{k}=?" for k in res)
-                    with conn:
-                        if is_new and res.get("fp") and res.get("status") == "prepped":
-                            cache.put_analysis(conn, res["fp"], res)
-                        conn.execute(f"UPDATE photos SET {cols} WHERE id=?", (*res.values(), pid))
-                        n_bulk = 0
-                        if leader_follower and fp and res.get("status") == "prepped":
-                            n_bulk = self._bulk_copy_followers(conn, bid, fp, pid, res)
-                    self.stats["prep_leaders"] += 1
-                    self.stats["prep_followers_bulk"] += n_bulk
-                    if decode == "preview":
-                        self.stats["preview_hit"] += 1
-                    elif decode == "full":
-                        self.stats["full_decode"] += 1
-                    elif decode == "video_frames":
-                        self.stats["video_prep"] += 1
-                    elif decode == "error" and res.get("status") == "error":
-                        # 僅統計影片失敗 (副檔名); 照片 error 不計入 video_prep_error
-                        if is_video(row["path"] or "", self.cfg):
-                            self.stats["video_prep_error"] += 1
-                    self.stage_done += 1 + n_bulk
-                    self.cache_hits += 0 if is_new else (1 if res.get("status") == "prepped" else 0)
+                    pending.append((row, res, is_new, decode, pid, fp))
+                    if len(pending) >= write_batch:
+                        _flush_prep_writes()
+                _flush_prep_writes()
 
         self.stats["prep_sec"] = time.time() - t0
         msg = f"prep {self.stats['prep_sec']:.1f}s · Leader {self.stats['prep_leaders']} · bulk {self.stats['prep_followers_bulk']}"

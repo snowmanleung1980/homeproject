@@ -15,18 +15,22 @@ Optional (default off):
 
 Phase 0 always includes dup.global_phash (default off; Hamming ≤ 2 across windows when on).
 Phase A (default on): VLM cache key (fp+model+prompt_hash) + json_schema→json_object degrade (temp DB/mock).
+Phase B (default on): RAW/HEIC ~1MB prefix preview (+fallback); SQLite busy_timeout + IMMEDIATE concurrent writes.
 """
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -1119,6 +1123,193 @@ def test_phase_a_vlm_cache_and_schema(cfg: dict, fixtures: Path) -> None:
     conn.close()
 
 
+def test_phase_b_prefix_and_db(cfg: dict, fixtures: Path) -> None:
+    """Phase B: SMB prefix preview + SQLite busy_timeout / BEGIN IMMEDIATE.
+
+    Temp files + mocks only — no NAS / production data.
+    """
+    print("\n[6] Phase B prefix-read + SQLite busy/IMMEDIATE")
+    import pillow_heif
+
+    from picker import imgio
+
+    # --- connect: busy_timeout + IMMEDIATE ---
+    db_path = str(Path(cfg["db_path"]).parent / "phase_b_db.sqlite")
+    dbm.init_db(db_path, cfg)
+    conn = dbm.connect(db_path)
+    busy = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    if int(busy) != 30000:
+        raise Fail(f"busy_timeout expected 30000, got {busy}")
+    if conn.isolation_level != "IMMEDIATE":
+        raise Fail(f"isolation_level expected IMMEDIATE, got {conn.isolation_level!r}")
+    _ok("connect PRAGMA busy_timeout=30000 + isolation IMMEDIATE", f"busy={busy}")
+    conn.close()
+
+    # --- JPG path: still full-file read (no prefix probe) ---
+    jpg = fixtures / "phase_b" / "plain.jpg"
+    _make_jpeg(jpg, (40, 80, 120), size=(1280, 960))
+    full_calls: list[str] = []
+    prefix_calls: list[str] = []
+    real_full = imgio._read_full
+    real_prefix = imgio._read_prefix
+
+    def spy_full(path: str):
+        full_calls.append(path)
+        return real_full(path)
+
+    def spy_prefix(path: str, n: int = imgio._PREFIX_READ_BYTES):
+        prefix_calls.append(path)
+        return real_prefix(path, n)
+
+    with mock.patch.object(imgio, "_read_full", side_effect=spy_full), mock.patch.object(
+        imgio, "_read_prefix", side_effect=spy_prefix
+    ):
+        out = imgio.load_for_analysis(str(jpg), 512, cfg)
+    if out["decode"] != "full" or not full_calls or prefix_calls:
+        raise Fail(f"JPG path broken: decode={out['decode']} full={full_calls} prefix={prefix_calls}")
+    if max(out["img"].size) > 512:
+        raise Fail(f"JPG thumbnail too large: {out['img'].size}")
+    _ok("JPG path unchanged (full read, no prefix)", f"size={out['img'].size}")
+
+    # --- HEIC prefix success: mock embedded preview on prefix-sized data; no full read ---
+    big_heic = fixtures / "phase_b" / "big_preview.heic"
+    big_heic.parent.mkdir(parents=True, exist_ok=True)
+    big_heic.write_bytes(b"\0" * (imgio._PREFIX_READ_BYTES + 64 * 1024))
+    preview = Image.new("RGB", (1600, 1200), (9, 18, 27))
+    heic_sizes: list[int] = []
+    full_calls.clear()
+    prefix_calls.clear()
+
+    def fake_preview(data: bytes, max_edge: int):
+        heic_sizes.append(len(data))
+        if len(data) <= imgio._PREFIX_READ_BYTES:
+            return preview.copy(), 4000
+        return None, None
+
+    with mock.patch.object(imgio, "_heic_embedded_preview", side_effect=fake_preview), mock.patch.object(
+        imgio, "_read_full", side_effect=spy_full
+    ), mock.patch.object(imgio, "_read_prefix", side_effect=spy_prefix):
+        out = imgio.load_for_analysis(str(big_heic), 512, cfg)
+    if out["decode"] != "preview" or full_calls or not prefix_calls:
+        raise Fail(
+            f"HEIC prefix success unexpected: decode={out['decode']} full={full_calls} "
+            f"prefix={prefix_calls} sizes={heic_sizes}"
+        )
+    if heic_sizes != [imgio._PREFIX_READ_BYTES]:
+        raise Fail(f"expected one prefix-sized preview probe, got sizes={heic_sizes}")
+    _ok("HEIC prefix preview success — no full read", f"probe={heic_sizes[0]}")
+
+    # --- HEIC prefix miss → full-file fallback (real small HEIC padded >1MB) ---
+    heif = pillow_heif.from_pillow(Image.new("RGB", (1280, 960), (11, 22, 33)))
+    buf = io.BytesIO()
+    heif.save(buf, quality=90)
+    heic_bytes = buf.getvalue()
+    padded = fixtures / "phase_b" / "padded.heic"
+    pad_n = imgio._PREFIX_READ_BYTES + 128 * 1024
+    padded.write_bytes(heic_bytes + b"\0" * (pad_n - len(heic_bytes)))
+    full_calls.clear()
+    prefix_calls.clear()
+    with mock.patch.object(imgio, "_read_full", side_effect=spy_full), mock.patch.object(
+        imgio, "_read_prefix", side_effect=spy_prefix
+    ):
+        out = imgio.load_for_analysis(str(padded), 512, cfg)
+    if out["decode"] != "full" or not prefix_calls or not full_calls:
+        raise Fail(
+            f"HEIC fallback unexpected: decode={out['decode']} prefix={prefix_calls} full={full_calls}"
+        )
+    if out["orig_long_edge"] != 1280:
+        raise Fail(f"HEIC fallback orig_long unexpected: {out['orig_long_edge']}")
+    _ok("HEIC prefix miss → full-file fallback", f"orig_long={out['orig_long_edge']}")
+
+    # --- RAW prefix success via mocked rawpy.imread / extract_thumb ---
+    fake_raw_path = fixtures / "phase_b" / "fake.cr2"
+    fake_raw_path.write_bytes(b"RAW" + b"\0" * (imgio._PREFIX_READ_BYTES + 4096))
+    full_calls.clear()
+    prefix_calls.clear()
+
+    class _Thumb:
+        format = None
+        data = None
+
+    class _Sizes:
+        raw_width = 6000
+        raw_height = 4000
+
+    class _FakeRaw:
+        sizes = _Sizes()
+
+        def extract_thumb(self):
+            t = _Thumb()
+            # Prefer JPEG thumb path used in production
+            import rawpy as _rawpy
+
+            t.format = _rawpy.ThumbFormat.JPEG
+            bio = io.BytesIO()
+            Image.new("RGB", (1600, 1200), (50, 60, 70)).save(bio, "JPEG", quality=85)
+            t.data = bio.getvalue()
+            return t
+
+        def postprocess(self, **_kw):
+            raise Fail("postprocess should not run on prefix preview hit")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    if imgio.rawpy is None:
+        raise Fail("rawpy required for Phase B RAW smoke")
+
+    def fake_imread(_buf):
+        return _FakeRaw()
+
+    with mock.patch.object(imgio.rawpy, "imread", side_effect=fake_imread), mock.patch.object(
+        imgio, "_read_full", side_effect=spy_full
+    ), mock.patch.object(imgio, "_read_prefix", side_effect=spy_prefix):
+        out = imgio.load_for_analysis(str(fake_raw_path), 512, cfg)
+    if out["decode"] != "preview" or full_calls or not prefix_calls:
+        raise Fail(f"RAW prefix success unexpected: decode={out['decode']} full={full_calls} prefix={prefix_calls}")
+    if out["orig_long_edge"] != 6000:
+        raise Fail(f"RAW orig_long unexpected: {out['orig_long_edge']}")
+    _ok("RAW prefix extract_thumb success — no full read", f"orig_long={out['orig_long_edge']}")
+
+    # --- Concurrent-ish writes: Job-like + Runner-like connections should not explode ---
+    err: list[BaseException] = []
+    n_rows = 80
+
+    def writer(tag: str) -> None:
+        try:
+            c = dbm.connect(db_path)
+            for i in range(n_rows):
+                with c:
+                    c.execute(
+                        "INSERT INTO settings(key,value) VALUES (?,?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (f"{tag}-{i}", str(i)),
+                    )
+            c.close()
+        except BaseException as e:  # noqa: BLE001
+            err.append(e)
+
+    t1 = threading.Thread(target=writer, args=("job",))
+    t2 = threading.Thread(target=writer, args=("run",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=60)
+    t2.join(timeout=60)
+    if t1.is_alive() or t2.is_alive():
+        raise Fail("concurrent writers timed out")
+    if err:
+        raise Fail(f"concurrent writers failed: {err[0]!r}")
+    c = dbm.connect(db_path)
+    n = c.execute("SELECT COUNT(*) FROM settings WHERE key LIKE 'job-%' OR key LIKE 'run-%'").fetchone()[0]
+    c.close()
+    if n != n_rows * 2:
+        raise Fail(f"concurrent write row count {n} != {n_rows * 2}")
+    _ok("concurrent writers (IMMEDIATE+busy_timeout) ok", f"rows={n}")
+
+
 def print_baseline(timings: dict) -> None:
     print("\n=== Baseline timings ===")
     scan_n = timings.get("scan_n", 0)
@@ -1172,12 +1363,13 @@ def main() -> int:
         test_singleton_skip(cfg, fixtures, timings)
         test_global_phash(cfg, fixtures)
         test_phase_a_vlm_cache_and_schema(cfg, fixtures)
+        test_phase_b_prefix_and_db(cfg, fixtures)
         if args.wave2_onnx_parity:
             opt_wave2_onnx_parity(cfg, fixtures)
         if args.wave4_livephoto_pools:
             opt_wave4_livephoto_pools(cfg, fixtures)
         print_baseline(timings)
-        print("\nALL PHASE 0 + PHASE A CHECKS PASSED")
+        print("\nALL PHASE 0 + PHASE A + PHASE B CHECKS PASSED")
         return 0
     except Exception as e:  # noqa: BLE001
         failed = 1
