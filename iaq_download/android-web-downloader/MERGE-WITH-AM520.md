@@ -13,7 +13,7 @@ AM520 and 7545 spiked in parallel. This branch created the shared app folder
 | --- | --- |
 | `src/tsi7545/*` | this branch (complete protocol + UI hook) |
 | `src/shared/csv-provenance.ts` | shared filename / provenance columns |
-| `src/am520/*` | **stub only** — replace with AM520 modules |
+| `src/am520/*` | **merged** from store export `internal/am520-webusb-export/` (HP) |
 | `src/main.ts` | instrument picker (AM520 \| 7545) |
 
 ## Merge steps (recommended)
