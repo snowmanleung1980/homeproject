@@ -91,6 +91,10 @@ def connect(path: str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
+    # 與 connect(timeout=30) 對齊（毫秒）; 併發 Job+Runner 寫入時少 database is locked
+    conn.execute("PRAGMA busy_timeout=30000")
+    # 寫交易用 BEGIN IMMEDIATE（with conn: / 自動交易皆適用）
+    conn.isolation_level = "IMMEDIATE"
     return conn
 
 

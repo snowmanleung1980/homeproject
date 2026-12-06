@@ -25,6 +25,8 @@ DEFAULT_VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi"}
 
 # 內嵌預覽長邊低於此值才退回全幅解碼 (對齊 RAW 既有門檻)
 _PREVIEW_MIN_LONG = 1000
+# SMB／大檔: 先讀約 1MB 嘗試抽內嵌 JPEG；失敗或太小再全檔讀
+_PREFIX_READ_BYTES = 1 * 1024 * 1024
 
 
 def video_exts(cfg: dict | None = None) -> set[str]:
@@ -135,48 +137,109 @@ def _heic_embedded_preview(data: bytes, max_edge: int) -> tuple[Image.Image | No
         return None, None
 
 
+def _read_prefix(path: str, n: int = _PREFIX_READ_BYTES) -> tuple[bytes, bool]:
+    """先讀約 n bytes。回傳 (data, complete)；complete=True 表示已是整檔。"""
+    with open(path, "rb") as f:
+        data = f.read(n)
+        if len(data) < n:
+            return data, True
+        # 再 peek 1 byte 判斷是否還有後續（避免對 SMB 再 stat）
+        if f.read(1):
+            return data, False
+        return data, True
+
+
+def _read_full(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _raw_extract_thumb(raw) -> tuple[Image.Image | None, bool]:
+    """既有 extract_thumb 路徑。回傳 (img|None, too_small)。"""
+    try:
+        t = raw.extract_thumb()
+        if t.format == rawpy.ThumbFormat.JPEG:
+            img = Image.open(io.BytesIO(t.data))
+        else:
+            img = Image.fromarray(t.data)
+        return img, max(img.size) < _PREVIEW_MIN_LONG
+    except Exception:
+        return None, True
+
+
 def load_for_analysis(path: str, max_edge: int, cfg: dict | None = None) -> dict:
-    """回傳 {'img': RGB PIL 縮圖, 'orig_long_edge': int, 'ts': float|None, 'decode': 'preview'|'full'}"""
-    with open(path, "rb") as f:  # 唯讀, 一次順序讀完 (對 NAS 最友善)
-        data = f.read()
+    """回傳 {'img': RGB PIL 縮圖, 'orig_long_edge': int, 'ts': float|None, 'decode': 'preview'|'full'}
+
+    RAW／HEIC（prefer_embedded_preview）: 先讀約 1MB 抽內嵌預覽；失敗或太小才全檔讀。
+    JPG 等其餘路徑維持整檔讀（不變）。
+    """
     ext = os.path.splitext(path)[1].lower()
     prefer_preview = True if cfg is None else bool((cfg.get("media") or {}).get("prefer_embedded_preview", True))
     decode = "full"
+    img = None
+    orig_long = 0
 
     if ext in RAW_EXT:
         if rawpy is None:
             raise RuntimeError("未安裝 rawpy, 無法讀取 RAW")
-        with rawpy.imread(io.BytesIO(data)) as raw:
-            full_long = max(raw.sizes.raw_width, raw.sizes.raw_height)
-            img, small = None, True
-            if prefer_preview:
-                try:
-                    t = raw.extract_thumb()
-                    if t.format == rawpy.ThumbFormat.JPEG:
-                        img = Image.open(io.BytesIO(t.data))
-                    else:
-                        img = Image.fromarray(t.data)
-                    small = max(img.size) < _PREVIEW_MIN_LONG
-                    if not small:
+        full_long = None
+        data = None
+        if prefer_preview:
+            prefix, complete = _read_prefix(path)
+            try:
+                with rawpy.imread(io.BytesIO(prefix)) as raw:
+                    full_long = max(raw.sizes.raw_width, raw.sizes.raw_height)
+                    thumb, small = _raw_extract_thumb(raw)
+                    if thumb is not None and not small:
+                        img = thumb
                         decode = "preview"
-                except Exception:
-                    img, small = None, True
-            if small:  # 內嵌預覽太小或缺, 改用半尺寸解碼
-                rgb = raw.postprocess(use_camera_wb=True, half_size=True)
-                img = Image.fromarray(rgb)
-                decode = "full"
+            except Exception:
+                pass
+            if decode != "preview":
+                data = prefix if complete else _read_full(path)
+        else:
+            data = _read_full(path)
+
+        if decode != "preview":
+            with rawpy.imread(io.BytesIO(data)) as raw:
+                if full_long is None:
+                    full_long = max(raw.sizes.raw_width, raw.sizes.raw_height)
+                small = True
+                if prefer_preview:
+                    thumb, small = _raw_extract_thumb(raw)
+                    if thumb is not None and not small:
+                        img = thumb
+                        decode = "preview"
+                        small = False
+                if small:  # 內嵌預覽太小或缺, 改用半尺寸解碼
+                    rgb = raw.postprocess(use_camera_wb=True, half_size=True)
+                    img = Image.fromarray(rgb)
+                    decode = "full"
         orig_long = full_long
     elif ext in HEIC_EXT and prefer_preview:
-        preview, full_long = _heic_embedded_preview(data, max_edge)
+        prefix, complete = _read_prefix(path)
+        preview, full_long = _heic_embedded_preview(prefix, max_edge)
         if preview is not None:
             img = preview
             orig_long = full_long if full_long is not None else max(img.size)
             decode = "preview"
         else:
-            img = Image.open(io.BytesIO(data))
-            orig_long = full_long if full_long is not None else max(img.size)
-            decode = "full"
+            data = prefix if complete else _read_full(path)
+            if not complete:
+                preview, full_long2 = _heic_embedded_preview(data, max_edge)
+                if full_long2 is not None:
+                    full_long = full_long2
+                if preview is not None:
+                    img = preview
+                    orig_long = full_long if full_long is not None else max(img.size)
+                    decode = "preview"
+            if img is None:
+                img = Image.open(io.BytesIO(data))
+                orig_long = full_long if full_long is not None else max(img.size)
+                decode = "full"
     else:
+        # JPG／JPEG，或 HEIC 且關閉 prefer_embedded_preview：維持整檔讀
+        data = _read_full(path)
         img = Image.open(io.BytesIO(data))
         orig_long = max(img.size)
 
