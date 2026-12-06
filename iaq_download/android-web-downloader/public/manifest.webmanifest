@@ -1,0 +1,9 @@
+{
+  "name": "IAQ Downloader",
+  "short_name": "IAQ DL",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c1f1c",
+  "theme_color": "#0f2f2a",
+  "description": "Android OTG download head for AM520 and TSI 7545"
+}
