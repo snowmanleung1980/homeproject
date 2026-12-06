@@ -27,7 +27,7 @@ from picker.scan import count_photos
 from picker.vlm import VLM
 
 cfg = load_config()
-dbm.init_db(cfg["db_path"])
+dbm.init_db(cfg["db_path"], cfg)
 runner = Runner(cfg)
 exporter = Exporter(cfg)
 job = Job()  # 索引 / 匯入 / 備份 (與批次各自獨立, 可同時進行)

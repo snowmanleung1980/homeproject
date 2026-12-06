@@ -14,6 +14,7 @@ Optional (default off):
   --wave4-livephoto-pools Wave 4: Live Photo separate pools + video byte-fp / prep fixture checks
 
 Phase 0 always includes dup.global_phash (default off; Hamming ≤ 2 across windows when on).
+Phase A (default on): VLM cache key (fp+model+prompt_hash) + json_schema→json_object degrade (temp DB/mock).
 """
 from __future__ import annotations
 
@@ -100,7 +101,7 @@ def _cfg(tmp: Path) -> dict:
         "aesthetic": {
             "enabled": True,
             "model": "vit_l_14",
-            "runtime": "pytorch",
+            "runtime": "onnx",
             "onnx_parity_min_cos": 0.999,
             "threads": 2,
             "batch": 4,
@@ -108,7 +109,7 @@ def _cfg(tmp: Path) -> dict:
             "low": 4.0,
             "high": 7.0,
         },
-        "lmstudio": {"url": "http://127.0.0.1:9/v1", "model": "none", "timeout": 1, "retry_wait": 1},
+        "lmstudio": {"url": "http://127.0.0.1:9/v1", "model": "mock-vlm", "timeout": 5, "retry_wait": 1},
         "server": {"host": "127.0.0.1", "port": 8000},
     }
 
@@ -480,7 +481,7 @@ def opt_wave2_onnx_parity(cfg: dict, fixtures: Path) -> None:
 
     real_init = aes_mod.Aesthetic._init_onnx
 
-    def _boom(self):
+    def _boom(self, *args, **kwargs):
         raise RuntimeError("forced onnx failure for fallback test")
 
     aes_mod.Aesthetic._init_onnx = _boom  # type: ignore[assignment]
@@ -839,6 +840,285 @@ def opt_wave4_livephoto_pools(cfg: dict, fixtures: Path) -> None:
     conn.close()
 
 
+def test_phase_a_vlm_cache_and_schema(cfg: dict, fixtures: Path) -> None:
+    """Phase A: VLM cache key (fp+model+prompt_hash) + json_schema→json_object degrade.
+
+    Temp DB + httpx MockTransport only — no LM Studio / NAS / production data.
+    """
+    print("\n[5] Phase A VLM cache + response_format")
+    import httpx
+
+    from picker import vlm as vlm_mod
+    from picker.vlm import VLM, vlm_prompt_hash
+
+    # --- config defaults: onnx ---
+    from picker.config import _AESTHETIC_DEFAULTS, _apply_defaults
+
+    if _AESTHETIC_DEFAULTS.get("runtime") != "onnx":
+        raise Fail(f"config.py default runtime must be onnx, got {_AESTHETIC_DEFAULTS.get('runtime')}")
+    applied = _apply_defaults({"aesthetic": {}})
+    if applied["aesthetic"]["runtime"] != "onnx" or applied["aesthetic"]["model"] != "vit_l_14":
+        raise Fail(f"apply_defaults aesthetic unexpected: {applied['aesthetic']}")
+    if cfg["aesthetic"].get("runtime") != "onnx":
+        raise Fail("smoke _cfg aesthetic.runtime must default onnx")
+    _ok("default aesthetic.runtime=onnx", "config.py + smoke cfg")
+
+    ph = vlm_prompt_hash()
+    if len(ph) != 12 or any(c not in "0123456789abcdef" for c in ph):
+        raise Fail(f"vlm_prompt_hash bad: {ph!r}")
+    if vlm_prompt_hash() != ph:
+        raise Fail("vlm_prompt_hash not stable")
+    _ok("vlm_prompt_hash stable 12-hex", ph)
+
+    # --- (c) json_schema 400 → degrade json_object success ---
+    schema_calls: list[str] = []
+
+    def schema_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        rf = body.get("response_format") or {}
+        kind = rf.get("type") if isinstance(rf, dict) else None
+        schema_calls.append(kind or "none")
+        if kind == "json_schema":
+            return httpx.Response(400, json={"error": {"message": "response_format json_schema unsupported"}})
+        if kind == "json_object":
+            content = json.dumps(
+                {"score": 8.5, "people": 2, "smiling": True, "eyes_closed": False, "reason": "ok"}
+            )
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": content}}]},
+            )
+        return httpx.Response(500, json={"error": "unexpected bare call"})
+
+    transport = httpx.MockTransport(schema_handler)
+    v = VLM({**cfg, "lmstudio": {**cfg["lmstudio"], "timeout": 5}})
+    v.client = httpx.Client(transport=transport, timeout=5)
+    score, data = v.score("mock-vlm", b"fake-jpg-bytes")
+    if score != 8.5 or schema_calls != ["json_schema", "json_object"]:
+        raise Fail(f"schema degrade unexpected: score={score} calls={schema_calls} data={data}")
+    _ok("json_schema 400 → json_object success", f"calls={schema_calls}")
+
+    # --- (a)/(b) cache hit / miss via Runner._do_vlm ---
+    db_path = str(Path(cfg["db_path"]).parent / "phase_a_vlm.sqlite")
+    cfg_a = {**cfg, "db_path": db_path}
+    dbm.init_db(db_path, cfg_a)
+    conn = dbm.connect(db_path)
+
+    src = fixtures / "phase_a" / "cache.jpg"
+    _make_jpeg(src, (100, 150, 200), size=(960, 720))
+    fp = cache.fingerprint(str(src))
+    thumb = Path(cache.thumb_path(cfg_a, fp))
+    thumb.parent.mkdir(parents=True, exist_ok=True)
+    _copy_bytes(src, thumb)
+
+    model = "mock-vlm"
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO batches(name,folders,sample_n,b_ratio,a_ratio,model,scan_done) VALUES (?,?,?,?,?,?,1)",
+            ("phase_a", json.dumps([str(fixtures / "phase_a")]), 0, 1.0, 0.5, model),
+        )
+        bid = cur.lastrowid
+        st = src.stat()
+        conn.execute(
+            """INSERT INTO photos(batch_id,path,size,mtime,status,fp,cand,local_score,reject_reason)
+               VALUES (?,?,?,?,?,?,1,0.9,NULL)""",
+            (bid, str(src), st.st_size, st.st_mtime, "prepped", fp),
+        )
+        # Need file_cache row for put_vlm UPDATE to stick
+        cache.put_analysis(
+            conn,
+            fp,
+            {
+                "ts": st.st_mtime,
+                "width": 960,
+                "height": 720,
+                "orig_long": 960,
+                "blur": 100.0,
+                "brightness": 120.0,
+                "faces": 0,
+                "phash": "aaaaaaaaaaaaaaaa",
+                "tech_score": 0.8,
+            },
+        )
+
+    http_calls: list[dict] = []
+
+    def scoring_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        http_calls.append(body)
+        content = json.dumps(
+            {
+                "score": 7.0 + 0.1 * len(http_calls),
+                "people": 1,
+                "smiling": True,
+                "eyes_closed": False,
+                "reason": f"call{len(http_calls)}",
+            }
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    def _patch_vlm_client(runner: Runner) -> list:
+        """Install MockTransport on every VLM() constructed during _do_vlm."""
+        real_init = vlm_mod.VLM.__init__
+
+        def wrapped(self, cfg_in):
+            real_init(self, cfg_in)
+            self.client = httpx.Client(transport=httpx.MockTransport(scoring_handler), timeout=5)
+
+        vlm_mod.VLM.__init__ = wrapped  # type: ignore[assignment]
+        return [real_init]
+
+    runner = Runner(cfg_a)
+    runner.batch_id = bid
+    runner._run.set()
+
+    # First score → miss → 1 HTTP call + cache write
+    http_calls.clear()
+    restore = _patch_vlm_client(runner)
+    try:
+        runner._do_vlm(conn, bid)
+    finally:
+        vlm_mod.VLM.__init__ = restore[0]  # type: ignore[assignment]
+
+    row = conn.execute("SELECT vlm_score, vlm_tries FROM photos WHERE batch_id=?", (bid,)).fetchone()
+    hit = cache.get(conn, fp)
+    if row["vlm_score"] is None or len(http_calls) != 1:
+        raise Fail(f"first VLM score failed: score={row['vlm_score']} calls={len(http_calls)}")
+    if hit is None or hit["vlm_model"] != model or hit["vlm_prompt_hash"] != ph:
+        raise Fail(f"cache write incomplete: {dict(hit) if hit else None}")
+    first_score = row["vlm_score"]
+    _ok("cache miss writes fp+model+prompt_hash", f"score={first_score} ph={ph}")
+
+    # Clear photo score; same fp/model/prompt → cache hit, no second HTTP
+    with conn:
+        conn.execute("UPDATE photos SET vlm_score=NULL, vlm_json=NULL, vlm_error=NULL, vlm_tries=0 WHERE batch_id=?", (bid,))
+    http_calls.clear()
+    restore = _patch_vlm_client(runner)
+    try:
+        runner._do_vlm(conn, bid)
+    finally:
+        vlm_mod.VLM.__init__ = restore[0]  # type: ignore[assignment]
+    row = conn.execute("SELECT vlm_score FROM photos WHERE batch_id=?", (bid,)).fetchone()
+    if len(http_calls) != 0:
+        raise Fail(f"expected cache hit (0 HTTP), got {len(http_calls)} calls")
+    if row["vlm_score"] != first_score:
+        raise Fail(f"cache hit score mismatch: {row['vlm_score']} vs {first_score}")
+    _ok("same fp/model/prompt → cache hit", "no second HTTP call")
+
+    # Model change → miss + rewrite
+    with conn:
+        conn.execute("UPDATE photos SET vlm_score=NULL, vlm_json=NULL, vlm_tries=0 WHERE batch_id=?", (bid,))
+        conn.execute("UPDATE batches SET model=? WHERE id=?", ("mock-vlm-v2", bid))
+    http_calls.clear()
+    restore = _patch_vlm_client(runner)
+    try:
+        runner._do_vlm(conn, bid)
+    finally:
+        vlm_mod.VLM.__init__ = restore[0]  # type: ignore[assignment]
+    hit2 = cache.get(conn, fp)
+    if len(http_calls) != 1:
+        raise Fail(f"model change should miss, calls={len(http_calls)}")
+    if hit2["vlm_model"] != "mock-vlm-v2" or hit2["vlm_score"] is None:
+        raise Fail(f"model change rewrite failed: {dict(hit2)}")
+    _ok("model change → miss + rewrite", hit2["vlm_model"])
+
+    # Prompt hash change → miss + rewrite (patch hash on VLM instances)
+    with conn:
+        conn.execute("UPDATE photos SET vlm_score=NULL, vlm_json=NULL, vlm_tries=0 WHERE batch_id=?", (bid,))
+        conn.execute("UPDATE batches SET model=? WHERE id=?", ("mock-vlm-v2", bid))
+    http_calls.clear()
+    real_init = vlm_mod.VLM.__init__
+
+    def wrapped_new_prompt(self, cfg_in):
+        real_init(self, cfg_in)
+        self.prompt_hash = "deadbeefcafe"  # force different hash
+        self.client = httpx.Client(transport=httpx.MockTransport(scoring_handler), timeout=5)
+
+    vlm_mod.VLM.__init__ = wrapped_new_prompt  # type: ignore[assignment]
+    try:
+        runner._do_vlm(conn, bid)
+    finally:
+        vlm_mod.VLM.__init__ = real_init  # type: ignore[assignment]
+    hit3 = cache.get(conn, fp)
+    if len(http_calls) != 1:
+        raise Fail(f"prompt_hash change should miss, calls={len(http_calls)}")
+    if hit3["vlm_prompt_hash"] != "deadbeefcafe":
+        raise Fail(f"prompt_hash rewrite failed: {hit3['vlm_prompt_hash']}")
+    _ok("prompt_hash change → miss + rewrite", hit3["vlm_prompt_hash"])
+
+    # vlm_tries not burned by format unsupported (degrade succeeds inside score)
+    tries_before = conn.execute("SELECT vlm_tries FROM photos WHERE batch_id=?", (bid,)).fetchone()["vlm_tries"]
+    with conn:
+        conn.execute(
+            "UPDATE photos SET vlm_score=NULL, vlm_json=NULL, vlm_error=NULL, vlm_tries=0 WHERE batch_id=?",
+            (bid,),
+        )
+        conn.execute("UPDATE batches SET model=? WHERE id=?", ("mock-vlm-fmt", bid))
+        # Invalidate cache key so we must call HTTP
+        conn.execute(
+            "UPDATE file_cache SET vlm_model=NULL, vlm_prompt_hash=NULL, vlm_score=NULL WHERE fp=?",
+            (fp,),
+        )
+
+    def degrade_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        rf = (body.get("response_format") or {}).get("type")
+        if rf == "json_schema":
+            return httpx.Response(422, json={"error": "no schema"})
+        content = json.dumps(
+            {"score": 6.0, "people": 0, "smiling": False, "eyes_closed": False, "reason": "degraded"}
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    real_init = vlm_mod.VLM.__init__
+
+    def wrapped_degrade(self, cfg_in):
+        real_init(self, cfg_in)
+        self.client = httpx.Client(transport=httpx.MockTransport(degrade_handler), timeout=5)
+
+    vlm_mod.VLM.__init__ = wrapped_degrade  # type: ignore[assignment]
+    try:
+        runner._do_vlm(conn, bid)
+    finally:
+        vlm_mod.VLM.__init__ = real_init  # type: ignore[assignment]
+    row = conn.execute("SELECT vlm_score, vlm_tries FROM photos WHERE batch_id=?", (bid,)).fetchone()
+    if row["vlm_score"] is None or row["vlm_tries"] != 0:
+        raise Fail(f"format degrade burned tries or failed: score={row['vlm_score']} tries={row['vlm_tries']} (before={tries_before})")
+    _ok("format unsupported does not burn vlm_tries", f"score={row['vlm_score']} tries={row['vlm_tries']}")
+
+    # Migration: ALTER adds vlm_prompt_hash; backfill NULL rows with scores
+    old_db = str(Path(cfg["db_path"]).parent / "phase_a_migrate.sqlite")
+    conn_old = dbm.connect(old_db)
+    with conn_old:
+        conn_old.executescript(
+            """
+            CREATE TABLE file_cache (
+                fp TEXT PRIMARY KEY,
+                analyzed INTEGER DEFAULT 0,
+                ts REAL, width INTEGER, height INTEGER, orig_long INTEGER,
+                blur REAL, brightness REAL, faces INTEGER, phash TEXT, tech_score REAL,
+                aes_model TEXT, aesthetic REAL, emb BLOB,
+                vlm_model TEXT, vlm_score REAL, vlm_json TEXT,
+                updated REAL
+            );
+            INSERT INTO file_cache(fp, analyzed, vlm_score, vlm_json, updated)
+            VALUES ('fp-old', 1, 9.0, '{"score":9}', 1.0);
+            """
+        )
+    conn_old.close()
+    dbm.init_db(old_db, cfg_a)
+    conn_m = dbm.connect(old_db)
+    cols = {r["name"] for r in conn_m.execute("PRAGMA table_info(file_cache)")}
+    if "vlm_prompt_hash" not in cols or "vlm_model" not in cols:
+        raise Fail(f"migration missing columns: {cols}")
+    row_m = conn_m.execute("SELECT vlm_model, vlm_prompt_hash, vlm_score FROM file_cache WHERE fp='fp-old'").fetchone()
+    if row_m["vlm_score"] != 9.0 or row_m["vlm_model"] != cfg_a["lmstudio"]["model"] or row_m["vlm_prompt_hash"] != ph:
+        raise Fail(f"backfill failed: {dict(row_m)}")
+    _ok("file_cache ALTER + backfill vlm_model/prompt_hash", f"model={row_m['vlm_model']} ph={row_m['vlm_prompt_hash']}")
+    conn_m.close()
+    conn.close()
+
+
 def print_baseline(timings: dict) -> None:
     print("\n=== Baseline timings ===")
     scan_n = timings.get("scan_n", 0)
@@ -891,12 +1171,13 @@ def main() -> int:
         test_incremental_fp_reuse(cfg, fixtures, timings)
         test_singleton_skip(cfg, fixtures, timings)
         test_global_phash(cfg, fixtures)
+        test_phase_a_vlm_cache_and_schema(cfg, fixtures)
         if args.wave2_onnx_parity:
             opt_wave2_onnx_parity(cfg, fixtures)
         if args.wave4_livephoto_pools:
             opt_wave4_livephoto_pools(cfg, fixtures)
         print_baseline(timings)
-        print("\nALL PHASE 0 CHECKS PASSED")
+        print("\nALL PHASE 0 + PHASE A CHECKS PASSED")
         return 0
     except Exception as e:  # noqa: BLE001
         failed = 1
