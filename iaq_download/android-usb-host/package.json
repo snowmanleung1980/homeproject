@@ -1,0 +1,27 @@
+{
+  "name": "android-usb-host",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "IAQ Android USB Host downloader (AM520 + TSI 7545) — Capacitor + Kotlin UsbManager",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "sync": "npm run build && npx cap sync android",
+    "open:android": "npx cap open android",
+    "apk:debug": "npm run sync && cd android && .\\gradlew.bat assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.4.3",
+    "@capacitor/core": "^7.4.3",
+    "@capacitor/filesystem": "^7.1.4",
+    "@capacitor-community/keep-awake": "^7.1.0",
+    "@capacitor/share": "^7.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.4.3",
+    "typescript": "^5.9.3",
+    "vite": "^6.3.5"
+  }
+}
