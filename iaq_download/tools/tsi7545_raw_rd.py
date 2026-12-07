@@ -72,8 +72,12 @@ def prepare_device(dev: usb.core.Device) -> None:
 
     cfg = dev.get_active_configuration()
     intf = cfg[(0, 0)]
-    if dev.is_kernel_driver_active(intf.bInterfaceNumber):
-        dev.detach_kernel_driver(intf.bInterfaceNumber)
+    # libusb on Windows/WinUSB does not implement kernel-driver queries.
+    try:
+        if dev.is_kernel_driver_active(intf.bInterfaceNumber):
+            dev.detach_kernel_driver(intf.bInterfaceNumber)
+    except (NotImplementedError, usb.core.USBError):
+        pass
     usb.util.claim_interface(dev, intf.bInterfaceNumber)
 
 
