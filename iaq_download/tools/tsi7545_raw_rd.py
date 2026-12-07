@@ -100,9 +100,10 @@ def optional_vendor_control(dev: usb.core.Device, timeout_ms: int) -> Optional[i
 
 
 def run_probe(read_size: int, timeout_ms: int) -> int:
-    dev = open_device()
+    dev = None
     interface_number = 0
     try:
+        dev = open_device()
         prepare_device(dev)
         interface_number = dev.get_active_configuration()[(0, 0)].bInterfaceNumber
 
@@ -135,11 +136,12 @@ def run_probe(read_size: int, timeout_ms: int) -> int:
         print(f"[{_timestamp()}] {exc}", file=sys.stderr)
         return 3
     finally:
-        try:
-            usb.util.release_interface(dev, interface_number)
-        except Exception:
-            pass
-        usb.util.dispose_resources(dev)
+        if dev is not None:
+            try:
+                usb.util.release_interface(dev, interface_number)
+            except Exception:
+                pass
+            usb.util.dispose_resources(dev)
 
 
 def parse_args() -> argparse.Namespace:
