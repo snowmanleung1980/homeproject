@@ -14,6 +14,7 @@ import { buildLogCsvFilename } from "../../src/shared/csv-provenance";
 import { logsToCsvFiles } from "../../src/tsi7545/csv";
 import type { DownloadedLog } from "../../src/tsi7545/download";
 import { decodeRecordBody, SENTINEL_F32_BITS } from "../../src/tsi7545/channels";
+import { resolveBulkEndpoints } from "../../src/tsi7545/transport";
 
 function hex(s: string): Uint8Array {
   const clean = s.replace(/\s+/g, "");
@@ -27,6 +28,38 @@ function hex(s: string): Uint8Array {
 function toHex(bytes: Uint8Array): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+describe("tsi7545 endpoint resolve", () => {
+  it("picks vendor bulk OUT/IN from descriptors (pcap EP 2 / 2)", () => {
+    const device = {
+      configuration: {
+        configurationValue: 1,
+        interfaces: [
+          {
+            interfaceNumber: 0,
+            alternates: [
+              {
+                alternateSetting: 0,
+                interfaceClass: 0xff,
+                interfaceSubclass: 0,
+                interfaceProtocol: 0,
+                endpoints: [
+                  { endpointNumber: 2, direction: "out", type: "bulk", packetSize: 64 },
+                  { endpointNumber: 2, direction: "in", type: "bulk", packetSize: 64 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    } as unknown as USBDevice;
+    const eps = resolveBulkEndpoints(device);
+    expect(eps.iface).toBe(0);
+    expect(eps.outEp).toBe(2);
+    expect(eps.inEp).toBe(2);
+    expect(eps.packetSize).toBe(64);
+  });
+});
 
 describe("tsi7545 framing", () => {
   it("encodes identify RD payloads from pcap quick reference", () => {
