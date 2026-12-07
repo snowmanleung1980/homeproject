@@ -309,33 +309,18 @@ def format_started_at(
 def decode_interval_duration(
     field07: Optional[str], sample_count: Optional[int]
 ) -> tuple[Optional[int], Optional[int]]:
-    """Best-effort decode of QX07 (pcap: duration / interval code).
+    """QX07 is logging interval in seconds (TrakPro Log Interval).
 
-    Heuristic observed on this unit:
-    - large values (e.g. 0300 with n=147) ≈ total duration seconds
-    - small values (e.g. 0001 with n=22) ≈ logging interval seconds
+    Confirmed vs official export: 0300 → 300 s (05:00), 0001 → 1 s.
+    Duration (start→last sample) = interval * sample_count.
     """
-    code = parse_int_field(field07)
-    if code is None:
+    interval = parse_int_field(field07)
+    if interval is None or interval < 0:
         return None, None
     n = sample_count
-    if n is None:
-        return None, code
-    if n <= 0:
-        return None, None
-    if n == 1:
-        return code, code
-    # If code looks like a short interval relative to sample count, treat as interval.
-    if code > 0 and code < n:
-        return code, code * (n - 1)
-    # Otherwise treat as duration seconds.
-    duration = code
-    step = duration / (n - 1)
-    if abs(step - round(step)) < 0.15 and round(step) >= 1:
-        return int(round(step)), duration
-    if duration % n == 0:
-        return duration // n, duration
-    return None, duration
+    if n is None or n <= 0:
+        return interval, None
+    return interval, interval * n
 
 
 def is_sentinel_empty(info: LogInfo) -> bool:
@@ -389,9 +374,10 @@ def survey_log(tr: SerialTransport, ll: int) -> tuple[LogInfo, bool]:
         second=second,
         interval_seconds=interval,
         duration_seconds=duration,
-        avg_value=parse_float_field(fields.get("14")),
+        # QX14/15/16 vs TrakPro stats: max / min / average (not avg/min/max).
+        max_value=parse_float_field(fields.get("14")),
         min_value=parse_float_field(fields.get("15")),
-        max_value=parse_float_field(fields.get("16")),
+        avg_value=parse_float_field(fields.get("16")),
     )
     occupied = (not all_error) and (not is_sentinel_empty(info)) and (
         started is not None or (sample_count is not None and sample_count > 0)
@@ -434,6 +420,7 @@ def catalog_logs(tr: SerialTransport, qo: Optional[int]) -> list[LogInfo]:
 
 
 def attach_sample_times(log: LogInfo, samples: list[SampleRow]) -> None:
+    """TrakPro stamps: first sample = Start + 1×interval (not Start itself)."""
     if not log.started_at or not samples:
         return
     try:
@@ -441,20 +428,11 @@ def attach_sample_times(log: LogInfo, samples: list[SampleRow]) -> None:
     except ValueError:
         return
     interval = log.interval_seconds
-    if interval is None and log.duration_seconds and len(samples) > 1:
-        # fallback: uniform span over duration
-        step = log.duration_seconds / (len(samples) - 1)
-        for i, s in enumerate(samples):
-            s.sample_at = (start + timedelta(seconds=step * i)).strftime(
-                "%Y-%m-%dT%H:%M:%S"
-            )
-        return
     if interval is None:
-        # still stamp index 0
         samples[0].sample_at = start.strftime("%Y-%m-%dT%H:%M:%S")
         return
     for i, s in enumerate(samples):
-        s.sample_at = (start + timedelta(seconds=interval * i)).strftime(
+        s.sample_at = (start + timedelta(seconds=interval * (i + 1))).strftime(
             "%Y-%m-%dT%H:%M:%S"
         )
 
@@ -477,6 +455,178 @@ def download_log(tr: SerialTransport, log: LogInfo) -> DownloadResult:
 
 def sanitize(s: str) -> str:
     return re.sub(r"[^\w.\-]+", "_", s).strip("_") or "x"
+
+
+def format_duration_trakpro(seconds: int) -> str:
+    if seconds < 0:
+        seconds = 0
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{days:02d}:{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def format_interval_mmss(seconds: int) -> str:
+    minutes, secs = divmod(max(0, seconds), 60)
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def format_conc(v: float) -> str:
+    """TrakPro-like concentration formatting (trim trailing zeros)."""
+    s = f"{v:.3f}".rstrip("0").rstrip(".")
+    return s if s else "0"
+
+
+def cal_date_from_fields(fields: dict[str, Optional[str]]) -> Optional[str]:
+    y = parse_int_field(fields.get("10"))
+    m = parse_int_field(fields.get("11"))
+    d = parse_int_field(fields.get("12"))
+    if None in (y, m, d):
+        return None
+    return f"{m:02d}/{d:02d}/{y:04d}"
+
+
+def cal_factor_from_fields(fields: dict[str, Optional[str]]) -> Optional[int]:
+    # QX08 often 0100 → factor 1 on this unit.
+    raw = parse_int_field(fields.get("08"))
+    if raw is None:
+        return None
+    if raw >= 100 and raw % 100 == 0:
+        return raw // 100
+    return raw
+
+
+def write_trakpro_file(
+    path: Path,
+    identity: DeviceIdentity,
+    result: DownloadResult,
+    *,
+    test_name: Optional[str] = None,
+) -> Path:
+    """Write TrakPro 5 ASCII Data File shape (one test block)."""
+    log = result.log
+    samples = result.samples
+    start = None
+    if log.started_at:
+        try:
+            start = datetime.fromisoformat(log.started_at)
+        except ValueError:
+            start = None
+    interval = log.interval_seconds or 0
+    duration = log.duration_seconds
+    if duration is None and interval and samples:
+        duration = interval * len(samples)
+    duration = duration or 0
+    name = test_name or f"Test {log.log_index + 1}"
+    cal_name = (log.label or "").strip()
+    cal_date = cal_date_from_fields(log.fields) or ""
+    cal_factor = cal_factor_from_fields(log.fields)
+    cal_factor_s = str(cal_factor) if cal_factor is not None else "1"
+
+    vals = [s.value for s in samples]
+    if vals:
+        avg = sum(vals) / len(vals)
+        vmin = min(vals)
+        vmax = max(vals)
+        imin = vals.index(vmin)
+        imax = vals.index(vmax)
+        tmin = samples[imin].sample_at
+        tmax = samples[imax].sample_at
+        if tmin:
+            tmin_dt = datetime.fromisoformat(tmin)
+            tmin_time = tmin_dt.strftime("%H:%M:%S")
+            tmin_date = tmin_dt.strftime("%m/%d/%Y")
+        else:
+            tmin_time = tmin_date = ""
+        if tmax:
+            tmax_dt = datetime.fromisoformat(tmax)
+            tmax_time = tmax_dt.strftime("%H:%M:%S")
+            tmax_date = tmax_dt.strftime("%m/%d/%Y")
+        else:
+            tmax_time = tmax_date = ""
+        avg_s = format_conc(avg)
+        min_s = format_conc(vmin)
+        max_s = format_conc(vmax)
+    else:
+        avg_s = min_s = max_s = ""
+        tmin_time = tmin_date = tmax_time = tmax_date = ""
+
+    start_date = start.strftime("%m/%d/%Y") if start else ""
+    start_time = start.strftime("%H:%M:%S") if start else ""
+
+    lines = [
+        "TrakPro Version 5.0.0.24 ASCII Data File",
+        "",
+        "Instrument Name:,SidePak Aerosol Monitor",
+        f"Model Number:,{identity.model}",
+        f"Serial Number:,{identity.serial}",
+        f"Test Name:,{name}",
+        f"Start Date:,{start_date}",
+        f"Start Time:,{start_time}",
+        f"Duration (dd:hh:mm:ss):,{format_duration_trakpro(duration)}",
+        f"Log Interval (mm:ss):,{format_interval_mmss(interval)}",
+        f"Number of points:,{len(samples)}",
+        "Description:,",
+        "",
+        "Statistics Channel: ,Aerosol",
+        ",Units:,mg/m³",
+        f",Average:,{avg_s}",
+        f",Minimum:,{min_s}",
+        f",Time of Minimum:,{tmin_time}",
+        f",Date of Minimum:,{tmin_date}",
+        f",Maximum:,{max_s}",
+        f",Time of Maximum:,{tmax_time}",
+        f",Date of Maximum:,{tmax_date}",
+        "",
+        ",TWA:,N/A",
+        "",
+        "Calibration Sensor: ,Aerosol",
+        f",Cal factor:,{cal_factor_s}",
+        f",Cal date:,{cal_date}",
+        f",Cal name:,{cal_name} ",
+        "",
+        "Date,Time,Concentration",
+        "MM/dd/yyyy,HH:mm:ss,mg/m³",
+    ]
+    for s in samples:
+        if s.sample_at:
+            dt = datetime.fromisoformat(s.sample_at)
+            lines.append(
+                f"{dt.strftime('%m/%d/%Y')},{dt.strftime('%H:%M:%S')},{format_conc(s.value)}"
+            )
+        else:
+            lines.append(f",,{format_conc(s.value)}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def write_trakpro_multi(
+    path: Path,
+    identity: DeviceIdentity,
+    results: list[DownloadResult],
+) -> Path:
+    """Concatenate TrakPro blocks like the official multi-test ASCII export."""
+    chunks: list[str] = []
+    for i, r in enumerate(results):
+        tmp = path.with_suffix(f".part{i}.csv")
+        write_trakpro_file(tmp, identity, r, test_name=f"Test {r.log.log_index + 1}")
+        body = tmp.read_text(encoding="utf-8").rstrip("\n")
+        tmp.unlink(missing_ok=True)
+        if i == 0:
+            chunks.append(body)
+        else:
+            # Official file omits repeated TrakPro version header between tests.
+            lines = body.splitlines()
+            if lines and lines[0].startswith("TrakPro Version"):
+                # drop version + following blank
+                lines = lines[1:]
+                if lines and lines[0] == "":
+                    lines = lines[1:]
+            chunks.append("\n".join(lines))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n\n".join(chunks) + "\n", encoding="utf-8")
+    return path
 
 
 def write_richest_csv(
@@ -540,7 +690,7 @@ def write_richest_csv(
                     "avg_meta": log.avg_value if log.avg_value is not None else "",
                     "min_meta": log.min_value if log.min_value is not None else "",
                     "max_meta": log.max_value if log.max_value is not None else "",
-                    "units": "mg/m3",
+                    "units": "mg/m³",
                     "sample_index": s.sample_index,
                     "sample_at": s.sample_at or "",
                     "value": s.value,
@@ -605,11 +755,118 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Identify + catalog only; do not QY download",
     )
+    p.add_argument(
+        "--from-dir",
+        type=Path,
+        default=None,
+        help="Offline re-export from a prior download dir (catalog.json + legacy CSVs)",
+    )
     return p.parse_args()
+
+
+def load_results_from_dir(download_dir: Path) -> tuple[DeviceIdentity, list[DownloadResult]]:
+    identity = DeviceIdentity(**json.loads((download_dir / "identity.json").read_text(encoding="utf-8")))
+    catalog = json.loads((download_dir / "catalog.json").read_text(encoding="utf-8"))
+    by_index = {int(h["log_index"]): h for h in catalog}
+    results: list[DownloadResult] = []
+    for csv_path in sorted(download_dir.glob("AM520_*_log*_*.csv")):
+        if "_rich" in csv_path.name or csv_path.name.endswith("_trakpro.csv"):
+            continue
+        if "Test" in csv_path.name:
+            continue
+        with csv_path.open(encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        if not rows:
+            continue
+        li = int(rows[0]["log_index"])
+        raw = by_index.get(li, {})
+        # Re-apply corrected interval decode from stored QX fields when present.
+        fields = raw.get("fields") or {}
+        interval, duration = decode_interval_duration(
+            fields.get("07"), parse_int_field(str(raw.get("sample_count")))
+            if raw.get("sample_count") is not None
+            else parse_int_field(str(len(rows)))
+        )
+        if interval is None:
+            interval = raw.get("interval_seconds")
+        if duration is None and interval:
+            duration = interval * len(rows)
+        log = LogInfo(
+            log_index=li,
+            started_at=rows[0].get("started_at") or raw.get("started_at"),
+            sample_count=len(rows),
+            label=(raw.get("label") or None),
+            occupied=True,
+            fields=fields,
+            year=raw.get("year"),
+            month=raw.get("month"),
+            day=raw.get("day"),
+            hour=raw.get("hour"),
+            minute=raw.get("minute"),
+            second=raw.get("second"),
+            interval_seconds=interval,
+            duration_seconds=duration,
+            max_value=parse_float_field(fields.get("14")) if fields else None,
+            min_value=parse_float_field(fields.get("15")) if fields else None,
+            avg_value=parse_float_field(fields.get("16")) if fields else None,
+        )
+        samples = [
+            SampleRow(value=float(r["value"]), flag=int(float(r["flag"])), sample_index=int(r["sample_index"]))
+            for r in rows
+        ]
+        attach_sample_times(log, samples)
+        results.append(
+            DownloadResult(log=log, samples=samples, ended_with="END", partial=False)
+        )
+    results.sort(key=lambda r: r.log.log_index)
+    return identity, results
+
+
+def write_download_outputs(
+    out: Path,
+    identity: DeviceIdentity,
+    results: list[DownloadResult],
+) -> list[Path]:
+    paths: list[Path] = []
+    for r in results:
+        log = r.log
+        started_stamp = "unknown-time"
+        if log.started_at:
+            m = re.match(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})", log.started_at)
+            if m:
+                started_stamp = (
+                    f"{m.group(1)}{m.group(2)}{m.group(3)}-{m.group(4)}{m.group(5)}"
+                )
+        base = f"AM520_{sanitize(identity.serial)}_log{log.log_index:02d}_{started_stamp}"
+        paths.append(write_richest_csv(out / f"{base}_rich.csv", identity, r))
+        paths.append(write_legacy_csv(out / f"{base}.csv", identity, r))
+        paths.append(
+            write_trakpro_file(
+                out / f"{base}_trakpro.csv",
+                identity,
+                r,
+                test_name=f"Test {log.log_index + 1}",
+            )
+        )
+        print(f"  wrote {base}.csv + _rich + _trakpro")
+    multi = write_trakpro_multi(out / f"AM520_{sanitize(identity.serial)}_trakpro_all.csv", identity, results)
+    paths.append(multi)
+    print(f"  wrote {multi.name}")
+    return paths
 
 
 def main() -> int:
     args = parse_args()
+
+    if args.from_dir is not None:
+        download_dir = args.from_dir
+        identity, results = load_results_from_dir(download_dir)
+        out = args.out_dir or (download_dir / "trakpro_export")
+        out.mkdir(parents=True, exist_ok=True)
+        print(f"[offline] from {download_dir} → {out}")
+        write_download_outputs(out, identity, results)
+        return 0
+
     port = find_am520_port(args.port)
     print(f"[open] {port} 115200 8N1 DTR/RTS")
     tr = SerialTransport(port)
@@ -652,19 +909,8 @@ def main() -> int:
             print(
                 f"  got={len(r.samples)} ended={r.ended_with} partial={r.partial}"
             )
-            started_stamp = "unknown-time"
-            if log.started_at:
-                m = re.match(
-                    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})", log.started_at
-                )
-                if m:
-                    started_stamp = f"{m.group(1)}{m.group(2)}{m.group(3)}-{m.group(4)}{m.group(5)}"
-            base = (
-                f"AM520_{sanitize(identity.serial)}_log{log.log_index:02d}_{started_stamp}"
-            )
-            rich = write_richest_csv(out / f"{base}_rich.csv", identity, r)
-            legacy = write_legacy_csv(out / f"{base}.csv", identity, r)
-            print(f"  wrote {rich.name} + {legacy.name}")
+
+        write_download_outputs(out, identity, results)
 
         summary = {
             "identity": asdict(identity),
