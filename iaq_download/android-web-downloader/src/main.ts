@@ -224,7 +224,7 @@ async function onConnect(): Promise<void> {
       transport: session7545.transport.kind,
     };
     setStatus(
-      `已連線（${session7545.transport.kind}/${TSI7545_BUILD_ID}）：${id.model} / ${id.serial}`,
+      `已連線（${session7545.transport.kind}/${TSI7545_BUILD_ID}${session7545.strategy ? "/" + session7545.strategy : ""}）：${id.model} / ${id.serial}`,
       "ok",
     );
     render();

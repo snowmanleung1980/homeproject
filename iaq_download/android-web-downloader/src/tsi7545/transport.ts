@@ -1,15 +1,12 @@
 /**
  * USB transport boundary for TSI 7545.
  *
- * Prefer pure WebUSB (Chrome Android + OTG). If claim/transfer fails or
- * WebUSB is unavailable for vendor bulk, fall through to the Capacitor /
- * native USB Host stub in `native-bridge.ts`.
- *
- * Field (HP phone): continuous background transferIn + transferOut on the SAME
- * endpoint number (pcap IN/OUT both #2) still yielded `bulk IN timeout` even
- * though the rebuilt bundle was served. AM520 works with a background pump
- * because its FTDI IN=#1 and OUT=#2 differ. Here we arm one IN URB, then OUT,
- * then await that IN (and only arm further INs for multi-packet frames).
+ * Pass 3 (field): phone confirmed build 7545-inarm-20261207c — OUT of
+ * `0200080000000700` (pcap RD 0x0007) succeeds; IN waits return **zero bytes**.
+ * Pcap order: RD7 is the first app command (no POLL/SEL before it). So this is
+ * not a wrong-opcode bug — Android host is not delivering bulk IN for vendor
+ * 0894:0008. We now probe several open/handshake variants and surface which
+ * one (if any) first yields IN bytes.
  */
 
 import {
@@ -19,36 +16,53 @@ import {
   TSI7545_PID,
   TSI7545_VID,
 } from "./types";
-import { FrameReassembler, type Frame, isShortAck } from "./framing";
+import {
+  FrameReassembler,
+  encodePoll,
+  encodeReadRegister,
+  type Frame,
+  isShortAck,
+} from "./framing";
 import {
   NativeUsbUnavailableError,
   tryOpenNativeTransport,
   type NativeBulkTransport,
 } from "./native-bridge";
+import { REG_SERIAL } from "./types";
 
 /** Visible on phone status so we know which bundle is running. */
-export const TSI7545_BUILD_ID = "7545-inarm-20261207c";
+export const TSI7545_BUILD_ID = "7545-pass3-20261207d";
 
 export type UsbDebugFn = (line: string) => void;
+
+export type RequestMode = "prearm" | "post";
+
+export interface RequestFrameOpts {
+  timeoutMs?: number;
+  acceptAck?: boolean;
+  mode?: RequestMode;
+  clearHaltBefore?: boolean;
+  pollFirst?: boolean;
+  /** transferIn length; default packet size (64). Try 512 on some Android stacks. */
+  inLength?: number;
+}
+
+export interface OpenTransportOpts {
+  resetDevice?: boolean;
+  forceSelectConfiguration?: boolean;
+  clearHaltOnOpen?: boolean;
+  settleMs?: number;
+  inLength?: number;
+}
 
 export interface BulkTransport {
   readonly kind: "webusb" | "native";
   readonly productName?: string;
   readonly buildId?: string;
+  readonly usbDevice?: USBDevice;
   transferOut(data: Uint8Array): Promise<void>;
-  /**
-   * Preferred identify/RD path: submit IN first, then OUT, then collect frame.
-   * Avoids shared-EP# deadlock from a continuous IN pump.
-   */
-  requestFrame(
-    out: Uint8Array,
-    opts?: { timeoutMs?: number; acceptAck?: boolean },
-  ): Promise<Frame>;
-  /** Read-only collect (optional ACK drain). Prefer requestFrame after a command. */
-  transferInFrame(opts?: {
-    timeoutMs?: number;
-    acceptAck?: boolean;
-  }): Promise<Frame>;
+  requestFrame(out: Uint8Array, opts?: RequestFrameOpts): Promise<Frame>;
+  transferInFrame(opts?: RequestFrameOpts): Promise<Frame>;
   close(): Promise<void>;
 }
 
@@ -90,10 +104,6 @@ function toHex(bytes: Uint8Array, max = 24): string {
   return bytes.length > max ? `${hex}…(${bytes.length}B)` : `${hex}(${bytes.length}B)`;
 }
 
-/**
- * Resolve vendor bulk endpoints from the active configuration.
- * Prefers descriptor values; falls back to pcap OUT 0x02 / IN 0x82.
- */
 export function resolveBulkEndpoints(device: USBDevice): ResolvedBulkEndpoints {
   const cfg = device.configuration;
   if (!cfg || !cfg.interfaces.length) {
@@ -108,7 +118,6 @@ export function resolveBulkEndpoints(device: USBDevice): ResolvedBulkEndpoints {
   }
 
   for (const iface of cfg.interfaces) {
-    // Prefer currently selected alternate when browser exposes it.
     const preferred: USBAlternateInterface[] = [];
     if (iface.alternate) preferred.push(iface.alternate);
     for (const alt of iface.alternates) preferred.push(alt);
@@ -165,6 +174,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 export async function openWebUsbTransport(
   device?: USBDevice,
   onDebug?: UsbDebugFn,
+  openOpts: OpenTransportOpts = {},
 ): Promise<BulkTransport> {
   const log: UsbDebugFn = (line) => {
     const msg = `[${TSI7545_BUILD_ID}] ${line}`;
@@ -172,7 +182,7 @@ export async function openWebUsbTransport(
     try {
       onDebug?.(msg);
     } catch {
-      /* ignore UI logger failures */
+      /* ignore */
     }
   };
 
@@ -188,20 +198,43 @@ export async function openWebUsbTransport(
   );
 
   if (!dev.opened) await dev.open();
-  if (dev.configuration === null) {
-    await dev.selectConfiguration(1);
-    log("selectConfiguration(1) ok");
+
+  if (openOpts.resetDevice && typeof dev.reset === "function") {
+    try {
+      await dev.reset();
+      log("resetDevice ok — re-open/selectConfiguration required");
+      if (!dev.opened) await dev.open();
+    } catch (err) {
+      log(`resetDevice skipped: ${String(err)}`);
+    }
+  }
+
+  const cfgValue =
+    dev.configurations?.[0]?.configurationValue ??
+    dev.configuration?.configurationValue ??
+    1;
+
+  if (dev.configuration === null || openOpts.forceSelectConfiguration) {
+    try {
+      await dev.selectConfiguration(cfgValue);
+      log(`selectConfiguration(${cfgValue}) ok`);
+    } catch (err) {
+      log(`selectConfiguration(${cfgValue}) skipped: ${String(err)}`);
+    }
   } else {
     log(`configuration already=${dev.configuration.configurationValue}`);
   }
 
-  // Claim first (endpoints often only meaningful after claim on Android).
   let eps = resolveBulkEndpoints(dev);
-  log(`pre-claim resolve ${eps.source} iface=${eps.iface} OUT=${eps.outEp} IN=${eps.inEp} pkt=${eps.packetSize}`);
+  log(
+    `pre-claim resolve ${eps.source} iface=${eps.iface} OUT=${eps.outEp} IN=${eps.inEp} pkt=${eps.packetSize}`,
+  );
 
   try {
     await dev.claimInterface(eps.iface);
-    log(`claimInterface(${eps.iface}) ok claimed=${dev.configuration?.interfaces[eps.iface]?.claimed}`);
+    log(
+      `claimInterface(${eps.iface}) ok claimed=${dev.configuration?.interfaces[eps.iface]?.claimed}`,
+    );
   } catch (err) {
     await safeCloseDevice(dev);
     throw new WebUsbUnavailableError(
@@ -220,103 +253,57 @@ export async function openWebUsbTransport(
     log(`selectAlternateInterface skipped: ${String(err)}`);
   }
 
-  // Re-resolve AFTER claim/alt — use live alternate endpoints if exposed.
   eps = resolveBulkEndpoints(dev);
-  log(`post-claim resolve ${eps.source} iface=${eps.iface} OUT=${eps.outEp} IN=${eps.inEp} pkt=${eps.packetSize}`);
+  log(
+    `post-claim resolve ${eps.source} iface=${eps.iface} OUT=${eps.outEp} IN=${eps.inEp} pkt=${eps.packetSize}`,
+  );
 
-  // Do NOT clearHalt on a fresh claim — field retry still timed out with clearHalt
-  // and it can disturb some vendor stacks before the first RD.
+  if (openOpts.clearHaltOnOpen && typeof dev.clearHalt === "function") {
+    try {
+      await dev.clearHalt("out", eps.outEp);
+      await dev.clearHalt("in", eps.inEp);
+      log(`clearHalt out=${eps.outEp} in=${eps.inEp} ok`);
+    } catch (err) {
+      log(`clearHalt on open failed: ${String(err)}`);
+    }
+  }
 
+  const settle = openOpts.settleMs ?? 80;
+  if (settle > 0) {
+    await delay(settle);
+    log(`settle ${settle}ms`);
+  }
+
+  const defaultInLen = openOpts.inLength ?? eps.packetSize;
   const reassembler = new FrameReassembler();
   let closed = false;
-  /** At most one in-flight IN promise (shared EP# with OUT). */
   let inFlight: Promise<USBInTransferResult> | null = null;
 
-  const armIn = (): Promise<USBInTransferResult> => {
+  const armIn = (length: number): Promise<USBInTransferResult> => {
     if (closed) return Promise.reject(new Error("transport closed"));
-    const p = dev.transferIn(eps.inEp, eps.packetSize);
+    const p = dev.transferIn(eps.inEp, length);
     inFlight = p;
     return p;
   };
 
-  const takeInFlight = (): Promise<USBInTransferResult> => {
+  const takeInFlight = (length: number): Promise<USBInTransferResult> => {
     if (inFlight) {
       const p = inFlight;
       inFlight = null;
       return p;
     }
-    return armIn();
+    return armIn(length);
   };
 
-  const collectFrame = async (
-    opts: { timeoutMs?: number; acceptAck?: boolean },
-    alreadyArmed: boolean,
-  ): Promise<Frame> => {
-    const timeoutMs = opts.timeoutMs ?? 8000;
-    const acceptAck = opts.acceptAck ?? false;
-    const deadline = Date.now() + timeoutMs;
-    reassembler.reset();
-
-    if (!alreadyArmed) {
-      armIn();
-      log(`IN armed (read-only) ep=${eps.inEp}`);
+  const maybeClearHalt = async (): Promise<void> => {
+    if (typeof dev.clearHalt !== "function") return;
+    try {
+      await dev.clearHalt("out", eps.outEp);
+      await dev.clearHalt("in", eps.inEp);
+      log(`clearHalt before RD out=${eps.outEp} in=${eps.inEp}`);
+    } catch (err) {
+      log(`clearHalt before RD failed: ${String(err)}`);
     }
-
-    while (Date.now() < deadline) {
-      const remaining = Math.max(50, deadline - Date.now());
-      let result: USBInTransferResult;
-      try {
-        result = await withTimeout(takeInFlight(), remaining, "bulk IN timeout");
-      } catch (err) {
-        log(`IN wait failed: ${String(err)} (no bytes)`);
-        throw err;
-      }
-
-      if (result.status === "stall") {
-        log("IN stall — clearHalt(in) then re-arm");
-        try {
-          if (typeof dev.clearHalt === "function") await dev.clearHalt("in", eps.inEp);
-        } catch (e) {
-          log(`clearHalt(in) fail: ${String(e)}`);
-        }
-        armIn();
-        continue;
-      }
-
-      if (result.status !== "ok" || !result.data) {
-        throw new Error(`bulk IN status=${result.status}`);
-      }
-
-      const chunk = new Uint8Array(
-        result.data.buffer,
-        result.data.byteOffset,
-        result.data.byteLength,
-      );
-      log(`IN bytes=${chunk.byteLength} ${toHex(chunk)}`);
-
-      if (!chunk.byteLength) {
-        // ZLP — arm again
-        armIn();
-        continue;
-      }
-
-      const frames = reassembler.push(chunk);
-      for (const frame of frames) {
-        if (isShortAck(frame.raw) && !acceptAck) {
-          log(`skip short ACK len=${frame.length} status=${frame.status}`);
-          continue;
-        }
-        log(
-          `frame cmd=0x${frame.cmd.toString(16)} len=${frame.length} status=${frame.status} reg=${frame.reg !== undefined ? "0x" + frame.reg.toString(16) : "-"}`,
-        );
-        return frame;
-      }
-
-      // Need more URB packets for this frame — arm next IN only now.
-      armIn();
-    }
-    log("framed wait exhausted");
-    throw new Error("bulk IN timeout");
   };
 
   const transferOut = async (data: Uint8Array): Promise<void> => {
@@ -333,27 +320,143 @@ export async function openWebUsbTransport(
     }
   };
 
+  const collectFrame = async (
+    opts: RequestFrameOpts,
+    alreadyArmed: boolean,
+    inLen: number,
+  ): Promise<Frame> => {
+    const timeoutMs = opts.timeoutMs ?? 12_000;
+    const acceptAck = opts.acceptAck ?? false;
+    const deadline = Date.now() + timeoutMs;
+    reassembler.reset();
+
+    if (!alreadyArmed) {
+      armIn(inLen);
+      log(`IN armed (read-only) ep=${eps.inEp} len=${inLen}`);
+    }
+
+    while (Date.now() < deadline) {
+      const remaining = Math.max(50, deadline - Date.now());
+      let result: USBInTransferResult;
+      try {
+        result = await withTimeout(takeInFlight(inLen), remaining, "bulk IN timeout");
+      } catch (err) {
+        log(`IN wait failed: ${String(err)} (no bytes)`);
+        throw err;
+      }
+
+      if (result.status === "stall") {
+        log("IN stall — clearHalt(in) then re-arm");
+        try {
+          if (typeof dev.clearHalt === "function") await dev.clearHalt("in", eps.inEp);
+        } catch (e) {
+          log(`clearHalt(in) fail: ${String(e)}`);
+        }
+        armIn(inLen);
+        continue;
+      }
+
+      if (result.status !== "ok" || !result.data) {
+        throw new Error(`bulk IN status=${result.status}`);
+      }
+
+      const chunk = new Uint8Array(
+        result.data.buffer,
+        result.data.byteOffset,
+        result.data.byteLength,
+      );
+      log(`IN bytes=${chunk.byteLength} ${toHex(chunk)}`);
+
+      if (!chunk.byteLength) {
+        armIn(inLen);
+        continue;
+      }
+
+      const frames = reassembler.push(chunk);
+      for (const frame of frames) {
+        if (isShortAck(frame.raw) && !acceptAck) {
+          log(`skip short ACK len=${frame.length} status=${frame.status}`);
+          continue;
+        }
+        log(
+          `frame cmd=0x${frame.cmd.toString(16)} len=${frame.length} status=${frame.status} reg=${frame.reg !== undefined ? "0x" + frame.reg.toString(16) : "-"}`,
+        );
+        return frame;
+      }
+      armIn(inLen);
+    }
+    log("framed wait exhausted");
+    throw new Error("bulk IN timeout");
+  };
+
   const transport: BulkTransport = {
     kind: "webusb",
     productName: dev.productName || "TSI 7545",
     buildId: TSI7545_BUILD_ID,
+    usbDevice: dev,
     async transferOut(data: Uint8Array) {
       log(`OUT(raw) ${toHex(data)}`);
       await transferOut(data);
       log("OUT(raw) ok");
     },
     async requestFrame(out, opts = {}) {
-      // Arm IN first so shared EP#2 does not race; then OUT (pcap: RD then response).
-      armIn();
-      log(`IN armed before OUT ep=${eps.inEp}`);
-      await delay(0);
-      log(`OUT ${toHex(out)}`);
+      const mode: RequestMode = opts.mode ?? "prearm";
+      const inLen = opts.inLength ?? defaultInLen;
+
+      if (opts.clearHaltBefore) await maybeClearHalt();
+
+      if (opts.pollFirst) {
+        // Not required by Windows pcap before RD7, but try as Android warmup.
+        const poll = encodePoll();
+        log(`POLL warmup ${toHex(poll)}`);
+        try {
+          if (mode === "prearm") {
+            armIn(inLen);
+            await delay(0);
+            await transferOut(poll);
+            try {
+              await collectFrame({ timeoutMs: 400, acceptAck: true }, true, inLen);
+              log("POLL got reply");
+            } catch {
+              log("POLL no reply (ok)");
+              inFlight = null; // abandon; next arm is fresh after close/reopen in probe
+            }
+          } else {
+            await transferOut(poll);
+            try {
+              await collectFrame({ timeoutMs: 400, acceptAck: true }, false, inLen);
+              log("POLL got reply");
+            } catch {
+              log("POLL no reply (ok)");
+              inFlight = null;
+            }
+          }
+        } catch (err) {
+          log(`POLL warmup error: ${String(err)}`);
+          inFlight = null;
+        }
+        await delay(50);
+      }
+
+      if (mode === "prearm") {
+        armIn(inLen);
+        log(`IN armed before OUT ep=${eps.inEp} len=${inLen}`);
+        await delay(0);
+        log(`OUT ${toHex(out)}`);
+        await transferOut(out);
+        log("OUT ok — waiting IN frame");
+        return collectFrame(opts, true, inLen);
+      }
+
+      // OUT then IN (no pre-arm)
+      log(`OUT-then-IN OUT ${toHex(out)}`);
       await transferOut(out);
-      log("OUT ok — waiting IN frame");
-      return collectFrame(opts, true);
+      log("OUT ok — arming IN after OUT");
+      return collectFrame(opts, false, inLen);
     },
     async transferInFrame(opts = {}) {
-      return collectFrame(opts, false);
+      const inLen = opts.inLength ?? defaultInLen;
+      return collectFrame(opts, false, inLen);
     },
     async close() {
       closed = true;
@@ -379,9 +482,114 @@ async function safeCloseDevice(dev: USBDevice): Promise<void> {
   }
 }
 
+/** Identify handshake strategies for Android vendor-bulk IN failures. */
+export interface IdentifyProbeStrategy {
+  name: string;
+  open: OpenTransportOpts;
+  request: RequestFrameOpts;
+}
+
+export const IDENTIFY_PROBE_STRATEGIES: IdentifyProbeStrategy[] = [
+  // Safer first — resetDevice can drop the WebUSB handle on some Android OEMs.
+  {
+    name: "out-then-in-15s",
+    open: { forceSelectConfiguration: true, settleMs: 100, clearHaltOnOpen: false },
+    request: { mode: "post", timeoutMs: 15_000 },
+  },
+  {
+    name: "clearhalt-prearm-12s",
+    open: { settleMs: 100, clearHaltOnOpen: true, forceSelectConfiguration: true },
+    request: { mode: "prearm", timeoutMs: 12_000, clearHaltBefore: true },
+  },
+  {
+    name: "poll-then-prearm",
+    open: { settleMs: 100, clearHaltOnOpen: true },
+    request: { mode: "prearm", timeoutMs: 12_000, pollFirst: true, clearHaltBefore: true },
+  },
+  {
+    name: "out-then-in-inlen512",
+    open: { settleMs: 100, inLength: 512, forceSelectConfiguration: true },
+    request: { mode: "post", timeoutMs: 12_000, inLength: 512, clearHaltBefore: true },
+  },
+  {
+    name: "reset+clear+prearm-12s",
+    open: {
+      resetDevice: true,
+      forceSelectConfiguration: true,
+      clearHaltOnOpen: true,
+      settleMs: 200,
+    },
+    request: { mode: "prearm", timeoutMs: 12_000, clearHaltBefore: false },
+  },
+];
+
 /**
- * Open transport: try WebUSB first, then native stub.
+ * Open + probe RD 0x0007 with several strategies. Returns transport that already
+ * consumed the first successful serial frame (caller should continue identify
+ * from model/fw, or re-read serial).
  */
+export async function openAndProbeIdentify(options?: {
+  device?: USBDevice;
+  onDebug?: UsbDebugFn;
+  strategies?: IdentifyProbeStrategy[];
+}): Promise<{ transport: BulkTransport; serialFrame: Frame; strategy: string }> {
+  const log = options?.onDebug ?? (() => undefined);
+  const usb = requireWebUsb();
+  const dev =
+    options?.device ??
+    (await usb.requestDevice({
+      filters: [{ vendorId: TSI7545_VID, productId: TSI7545_PID }],
+    }));
+
+  const strategies = options?.strategies ?? IDENTIFY_PROBE_STRATEGIES;
+  const errors: string[] = [];
+
+  for (const strat of strategies) {
+    log(`[${TSI7545_BUILD_ID}] probe strategy=${strat.name}`);
+    let transport: BulkTransport | null = null;
+    try {
+      // Ensure closed before reopen
+      if (dev.opened) {
+        try {
+          await dev.close();
+        } catch {
+          /* ignore */
+        }
+        await delay(120);
+      }
+      transport = await openWebUsbTransport(dev, options?.onDebug, strat.open);
+      const serialFrame = await transport.requestFrame(
+        encodeReadRegister(REG_SERIAL),
+        strat.request,
+      );
+      log(`[${TSI7545_BUILD_ID}] strategy OK: ${strat.name}`);
+      return { transport, serialFrame, strategy: strat.name };
+    } catch (err) {
+      const msg = `${strat.name}: ${String(err)}`;
+      errors.push(msg);
+      log(`[${TSI7545_BUILD_ID}] strategy FAIL ${msg}`);
+      if (transport) {
+        try {
+          await transport.close();
+        } catch {
+          /* ignore */
+        }
+      } else if (dev.opened) {
+        try {
+          await dev.close();
+        } catch {
+          /* ignore */
+        }
+      }
+      await delay(200);
+    }
+  }
+
+  throw new Error(
+    `all identify probes failed (pcap RD7 first/correct). Last: ${errors[errors.length - 1] || "none"}`,
+  );
+}
+
 export async function openTsi7545Transport(options?: {
   preferNative?: boolean;
   device?: USBDevice;
@@ -392,7 +600,10 @@ export async function openTsi7545Transport(options?: {
   }
 
   try {
-    return await openWebUsbTransport(options?.device, options?.onDebug);
+    return await openWebUsbTransport(options?.device, options?.onDebug, {
+      forceSelectConfiguration: true,
+      settleMs: 100,
+    });
   } catch (webErr) {
     try {
       return wrapNative(await tryOpenNativeTransport());
@@ -407,10 +618,7 @@ export async function openTsi7545Transport(options?: {
 
 function wrapNative(native: NativeBulkTransport): BulkTransport {
   const reassembler = new FrameReassembler();
-  const transferInFrame = async (opts: {
-    timeoutMs?: number;
-    acceptAck?: boolean;
-  } = {}): Promise<Frame> => {
+  const transferInFrame = async (opts: RequestFrameOpts = {}): Promise<Frame> => {
     const timeoutMs = opts.timeoutMs ?? 8000;
     const acceptAck = opts.acceptAck ?? false;
     const deadline = Date.now() + timeoutMs;

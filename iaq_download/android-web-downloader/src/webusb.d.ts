@@ -59,6 +59,7 @@ interface USBDevice {
   readonly serialNumber?: string;
   readonly opened: boolean;
   readonly configuration: USBConfiguration | null;
+  readonly configurations?: USBConfiguration[];
   open(): Promise<void>;
   close(): Promise<void>;
   reset?(): Promise<void>;
