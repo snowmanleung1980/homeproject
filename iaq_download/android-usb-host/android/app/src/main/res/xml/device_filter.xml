@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TSI SidePak AM520 / FTDI FT232 -->
+    <usb-device vendor-id="1027" product-id="24577" />
+    <!-- TSI 7545 IAQ-Calc vendor bulk -->
+    <usb-device vendor-id="2196" product-id="8" />
+</resources>

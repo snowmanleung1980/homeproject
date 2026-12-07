@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">IAQ USB Host</string>
+    <string name="title_activity_main">IAQ USB Host</string>
+    <string name="package_name">work.ckck.iaq.usbhost</string>
+    <string name="custom_url_scheme">work.ckck.iaq.usbhost</string>
+</resources>
