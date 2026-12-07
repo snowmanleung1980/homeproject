@@ -6,7 +6,12 @@ import { occupiedLogs, surveyCatalog } from "./catalog";
 import { identifyDevice } from "./commands";
 import { logsToCsvFiles, shareOrDownloadCsv, type CsvFile } from "./csv";
 import { downloadLogs, type DownloadedLog, type DownloadLogOptions } from "./download";
-import { openTsi7545Transport, type BulkTransport } from "./transport";
+import {
+  openTsi7545Transport,
+  TSI7545_BUILD_ID,
+  type BulkTransport,
+  type UsbDebugFn,
+} from "./transport";
 import type { DeviceIdentity, LogHeader, ProgressFn } from "./types";
 
 export interface Tsi7545Session {
@@ -18,9 +23,11 @@ export interface Tsi7545Session {
 export async function connect7545(options?: {
   preferNative?: boolean;
   device?: USBDevice;
+  onDebug?: UsbDebugFn;
 }): Promise<Tsi7545Session> {
   const transport = await openTsi7545Transport(options);
   try {
+    options?.onDebug?.(`[${TSI7545_BUILD_ID}] identify RD 0x0007…`);
     const identity = await identifyDevice(transport);
     return {
       transport,

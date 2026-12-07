@@ -20,7 +20,10 @@ interface USBConfiguration {
 
 interface USBInterface {
   interfaceNumber: number;
+  /** Currently selected alternate (populated after claim on Chromium). */
+  alternate?: USBAlternateInterface;
   alternates: USBAlternateInterface[];
+  claimed?: boolean;
 }
 
 interface USBAlternateInterface {

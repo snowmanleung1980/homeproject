@@ -31,8 +31,8 @@ async function writeThenRead(
   out: Uint8Array,
   opts?: { timeoutMs?: number },
 ): Promise<Frame> {
-  await transport.transferOut(out);
-  return transport.transferInFrame({ timeoutMs: opts?.timeoutMs ?? 8000 });
+  // Arm IN before OUT via requestFrame (shared bulk EP# on 7545).
+  return transport.requestFrame(out, { timeoutMs: opts?.timeoutMs ?? 8000 });
 }
 
 export async function readRegister(
@@ -59,13 +59,10 @@ export async function selectLog(
   transport: BulkTransport,
   logIndex: number,
 ): Promise<void> {
+  // OUT only — do not arm a short timed IN here. A timed-out transferIn on the
+  // shared EP# leaves an orphaned URB that can swallow the following RD response.
+  // Short ACKs are skipped while reassembling the subsequent RD 0x2010 frame.
   await transport.transferOut(encodeSelectLog(logIndex));
-  // Device may return a short ACK; drain one frame if present (best-effort).
-  try {
-    await transport.transferInFrame({ timeoutMs: 400, acceptAck: true });
-  } catch {
-    /* some stacks only ACK on the subsequent RD */
-  }
 }
 
 export function parseLogHeader(logIndex: number, frame: Frame): LogHeader {
@@ -109,12 +106,8 @@ export async function readRecord(
   logIndex: number,
   recordIndex: number,
 ): Promise<LogRecord> {
+  // PREP OUT only — same orphaned-IN hazard as selectLog if we timed-wait for ACK.
   await transport.transferOut(encodePrepRecord(recordIndex, logIndex));
-  try {
-    await transport.transferInFrame({ timeoutMs: 400, acceptAck: true });
-  } catch {
-    /* optional ACK */
-  }
   const frame = await readRegister(transport, REG_LOG_RECORD, 10_000);
   let body = frame.payload;
   if (body.length >= 2) {

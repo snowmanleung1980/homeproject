@@ -15,6 +15,7 @@ import {
   occupiedLogs,
   runCatalog,
   runDownloadSelected,
+  TSI7545_BUILD_ID,
   type CsvFile,
   type DeviceIdentity as TsiIdentity,
   type LogHeader,
@@ -97,7 +98,7 @@ function render(): void {
             : `<div>尚未連線。需 OTG 資料線 + Chrome Android（HTTPS）。</div>`
         }
       </div>
-      <p class="hint">${instrument === "am520" ? "AM520：枚舉 FTDI 0403:6001，115200 8N1。" : "7545 先試純 WebUSB；失敗時看狀態列是否提示原生 USB Host stub。"}</p>
+      <p class="hint">${instrument === "am520" ? "AM520：枚舉 FTDI 0403:6001，115200 8N1。" : `7545 先試純 WebUSB；失敗時看狀態列 debug。build <code>${TSI7545_BUILD_ID}</code>`}</p>
     </section>
 
     <section class="panel">
@@ -206,7 +207,15 @@ async function onConnect(): Promise<void> {
       return;
     }
 
-    session7545 = await connect7545();
+    const debugLines: string[] = [];
+    const onDebug = (line: string) => {
+      debugLines.push(line);
+      // Keep last few lines visible during connect (field diagnosis).
+      const tail = debugLines.slice(-6).join(" | ");
+      setStatus(tail);
+    };
+    setStatus(`7545 connect ${TSI7545_BUILD_ID}…`);
+    session7545 = await connect7545({ onDebug });
     const id = session7545.identity as TsiIdentity;
     identityLabel = {
       model: id.model,
@@ -214,10 +223,17 @@ async function onConnect(): Promise<void> {
       firmware: id.firmware,
       transport: session7545.transport.kind,
     };
-    setStatus(`已連線（${session7545.transport.kind}）：${id.model} / ${id.serial}`, "ok");
+    setStatus(
+      `已連線（${session7545.transport.kind}/${TSI7545_BUILD_ID}）：${id.model} / ${id.serial}`,
+      "ok",
+    );
     render();
   } catch (err) {
-    setStatus(String(err), "err");
+    // On failure keep the debug tail so phone shows EP/OUT/IN progress.
+    const el = app!.querySelector("#status");
+    const prior = el?.textContent?.trim() || "";
+    const msg = String(err);
+    setStatus(prior && prior !== msg ? `${msg} ‖ ${prior}` : msg, "err");
   }
 }
 

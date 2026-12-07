@@ -5,10 +5,11 @@
  * WebUSB is unavailable for vendor bulk, fall through to the Capacitor /
  * native USB Host stub in `native-bridge.ts`.
  *
- * Field note (HP phone Chrome): request/response transferIn-after-OUT hung with
- * `bulk IN timeout` on identify. AM520 on the same phone works because it keeps a
- * background transferIn pump always armed. Mirror that here, and select the
- * bulk endpoints from the claimed alternate (pcap: OUT 0x02 / IN 0x82).
+ * Field (HP phone): continuous background transferIn + transferOut on the SAME
+ * endpoint number (pcap IN/OUT both #2) still yielded `bulk IN timeout` even
+ * though the rebuilt bundle was served. AM520 works with a background pump
+ * because its FTDI IN=#1 and OUT=#2 differ. Here we arm one IN URB, then OUT,
+ * then await that IN (and only arm further INs for multi-packet frames).
  */
 
 import {
@@ -25,11 +26,25 @@ import {
   type NativeBulkTransport,
 } from "./native-bridge";
 
+/** Visible on phone status so we know which bundle is running. */
+export const TSI7545_BUILD_ID = "7545-inarm-20261207c";
+
+export type UsbDebugFn = (line: string) => void;
+
 export interface BulkTransport {
   readonly kind: "webusb" | "native";
   readonly productName?: string;
+  readonly buildId?: string;
   transferOut(data: Uint8Array): Promise<void>;
-  /** Read until a non-ACK frame with expected length (or any data frame) completes. */
+  /**
+   * Preferred identify/RD path: submit IN first, then OUT, then collect frame.
+   * Avoids shared-EP# deadlock from a continuous IN pump.
+   */
+  requestFrame(
+    out: Uint8Array,
+    opts?: { timeoutMs?: number; acceptAck?: boolean },
+  ): Promise<Frame>;
+  /** Read-only collect (optional ACK drain). Prefer requestFrame after a command. */
   transferInFrame(opts?: {
     timeoutMs?: number;
     acceptAck?: boolean;
@@ -66,6 +81,13 @@ interface ResolvedBulkEndpoints {
   outEp: number;
   inEp: number;
   packetSize: number;
+  source: string;
+}
+
+function toHex(bytes: Uint8Array, max = 24): string {
+  const slice = bytes.subarray(0, max);
+  const hex = [...slice].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return bytes.length > max ? `${hex}…(${bytes.length}B)` : `${hex}(${bytes.length}B)`;
 }
 
 /**
@@ -81,11 +103,17 @@ export function resolveBulkEndpoints(device: USBDevice): ResolvedBulkEndpoints {
       outEp: EP_OUT & 0x7f,
       inEp: EP_IN & 0x7f,
       packetSize: MAX_PACKET,
+      source: "fallback-no-config",
     };
   }
 
   for (const iface of cfg.interfaces) {
-    for (const alt of iface.alternates) {
+    // Prefer currently selected alternate when browser exposes it.
+    const preferred: USBAlternateInterface[] = [];
+    if (iface.alternate) preferred.push(iface.alternate);
+    for (const alt of iface.alternates) preferred.push(alt);
+
+    for (const alt of preferred) {
       if (alt.interfaceClass !== 0xff && alt.interfaceClass !== 0x00) continue;
       const out = alt.endpoints.find((e) => e.type === "bulk" && e.direction === "out");
       const inn = alt.endpoints.find((e) => e.type === "bulk" && e.direction === "in");
@@ -93,23 +121,24 @@ export function resolveBulkEndpoints(device: USBDevice): ResolvedBulkEndpoints {
         return {
           iface: iface.interfaceNumber,
           alternateSetting: alt.alternateSetting,
-          outEp: out.endpointNumber,
-          inEp: inn.endpointNumber,
-          packetSize: Math.max(out.packetSize, inn.packetSize, MAX_PACKET),
+          outEp: out.endpointNumber & 0x7f,
+          inEp: inn.endpointNumber & 0x7f,
+          packetSize: Math.max(out.packetSize || 0, inn.packetSize || 0, MAX_PACKET),
+          source: `iface${iface.interfaceNumber}/alt${alt.alternateSetting}/class=0x${alt.interfaceClass.toString(16)}`,
         };
       }
     }
   }
 
-  // Last resort: first interface, pcap endpoint numbers
   const iface0 = cfg.interfaces[0]!;
-  const alt0 = iface0.alternates[0];
+  const alt0 = iface0.alternate ?? iface0.alternates[0];
   return {
     iface: iface0.interfaceNumber,
     alternateSetting: alt0?.alternateSetting ?? 0,
     outEp: EP_OUT & 0x7f,
     inEp: EP_IN & 0x7f,
     packetSize: MAX_PACKET,
+    source: "fallback-pcap-02-82",
   };
 }
 
@@ -117,7 +146,36 @@ function delay(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-export async function openWebUsbTransport(device?: USBDevice): Promise<BulkTransport> {
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
+export async function openWebUsbTransport(
+  device?: USBDevice,
+  onDebug?: UsbDebugFn,
+): Promise<BulkTransport> {
+  const log: UsbDebugFn = (line) => {
+    const msg = `[${TSI7545_BUILD_ID}] ${line}`;
+    console.info(msg);
+    try {
+      onDebug?.(msg);
+    } catch {
+      /* ignore UI logger failures */
+    }
+  };
+
   const usb = requireWebUsb();
   const dev =
     device ??
@@ -125,14 +183,25 @@ export async function openWebUsbTransport(device?: USBDevice): Promise<BulkTrans
       filters: [{ vendorId: TSI7545_VID, productId: TSI7545_PID }],
     }));
 
+  log(
+    `open vid=${dev.vendorId.toString(16)} pid=${dev.productId.toString(16)} name=${dev.productName || "?"} opened=${dev.opened}`,
+  );
+
   if (!dev.opened) await dev.open();
   if (dev.configuration === null) {
     await dev.selectConfiguration(1);
+    log("selectConfiguration(1) ok");
+  } else {
+    log(`configuration already=${dev.configuration.configurationValue}`);
   }
 
-  const eps = resolveBulkEndpoints(dev);
+  // Claim first (endpoints often only meaningful after claim on Android).
+  let eps = resolveBulkEndpoints(dev);
+  log(`pre-claim resolve ${eps.source} iface=${eps.iface} OUT=${eps.outEp} IN=${eps.inEp} pkt=${eps.packetSize}`);
+
   try {
     await dev.claimInterface(eps.iface);
+    log(`claimInterface(${eps.iface}) ok claimed=${dev.configuration?.interfaces[eps.iface]?.claimed}`);
   } catch (err) {
     await safeCloseDevice(dev);
     throw new WebUsbUnavailableError(
@@ -140,138 +209,162 @@ export async function openWebUsbTransport(device?: USBDevice): Promise<BulkTrans
     );
   }
 
-  // Ensure the alternate that carries bulk EP02/EP82 is selected (pcap: single alt).
   try {
     if (typeof dev.selectAlternateInterface === "function") {
       await dev.selectAlternateInterface(eps.iface, eps.alternateSetting);
+      log(`selectAlternateInterface(${eps.iface},${eps.alternateSetting}) ok`);
+    } else {
+      log("selectAlternateInterface not present");
     }
   } catch (err) {
-    // Some stacks already sit on alt 0 after claim — non-fatal if endpoints work.
-    console.warn("selectAlternateInterface skipped:", err);
+    log(`selectAlternateInterface skipped: ${String(err)}`);
   }
 
-  // Clear any leftover halt from a previous failed session (best-effort).
-  try {
-    if (typeof dev.clearHalt === "function") {
-      await dev.clearHalt("out", eps.outEp);
-      await dev.clearHalt("in", eps.inEp);
-    }
-  } catch {
-    /* ignore */
-  }
+  // Re-resolve AFTER claim/alt — use live alternate endpoints if exposed.
+  eps = resolveBulkEndpoints(dev);
+  log(`post-claim resolve ${eps.source} iface=${eps.iface} OUT=${eps.outEp} IN=${eps.inEp} pkt=${eps.packetSize}`);
+
+  // Do NOT clearHalt on a fresh claim — field retry still timed out with clearHalt
+  // and it can disturb some vendor stacks before the first RD.
 
   const reassembler = new FrameReassembler();
-  const pendingChunks: Uint8Array[] = [];
-  const waiters: Array<() => void> = [];
   let closed = false;
-  let readLoopActive = false;
+  /** At most one in-flight IN promise (shared EP# with OUT). */
+  let inFlight: Promise<USBInTransferResult> | null = null;
 
-  const wake = () => {
-    const q = waiters.splice(0);
-    for (const w of q) w();
+  const armIn = (): Promise<USBInTransferResult> => {
+    if (closed) return Promise.reject(new Error("transport closed"));
+    const p = dev.transferIn(eps.inEp, eps.packetSize);
+    inFlight = p;
+    return p;
   };
 
-  const startBackgroundRead = () => {
-    if (readLoopActive) return;
-    readLoopActive = true;
-    const pump = async () => {
-      while (!closed && dev.opened) {
-        try {
-          const result = await dev.transferIn(eps.inEp, eps.packetSize);
-          if (result.status === "ok" && result.data && result.data.byteLength) {
-            const chunk = new Uint8Array(
-              result.data.buffer,
-              result.data.byteOffset,
-              result.data.byteLength,
-            );
-            pendingChunks.push(chunk.slice());
-            wake();
-          } else if (result.status === "stall") {
-            try {
-              if (typeof dev.clearHalt === "function") {
-                await dev.clearHalt("in", eps.inEp);
-              }
-            } catch {
-              /* ignore */
-            }
-            await delay(20);
-          }
-        } catch {
-          if (closed) break;
-          await delay(20);
-        }
+  const takeInFlight = (): Promise<USBInTransferResult> => {
+    if (inFlight) {
+      const p = inFlight;
+      inFlight = null;
+      return p;
+    }
+    return armIn();
+  };
+
+  const collectFrame = async (
+    opts: { timeoutMs?: number; acceptAck?: boolean },
+    alreadyArmed: boolean,
+  ): Promise<Frame> => {
+    const timeoutMs = opts.timeoutMs ?? 8000;
+    const acceptAck = opts.acceptAck ?? false;
+    const deadline = Date.now() + timeoutMs;
+    reassembler.reset();
+
+    if (!alreadyArmed) {
+      armIn();
+      log(`IN armed (read-only) ep=${eps.inEp}`);
+    }
+
+    while (Date.now() < deadline) {
+      const remaining = Math.max(50, deadline - Date.now());
+      let result: USBInTransferResult;
+      try {
+        result = await withTimeout(takeInFlight(), remaining, "bulk IN timeout");
+      } catch (err) {
+        log(`IN wait failed: ${String(err)} (no bytes)`);
+        throw err;
       }
-      readLoopActive = false;
-    };
-    void pump();
+
+      if (result.status === "stall") {
+        log("IN stall — clearHalt(in) then re-arm");
+        try {
+          if (typeof dev.clearHalt === "function") await dev.clearHalt("in", eps.inEp);
+        } catch (e) {
+          log(`clearHalt(in) fail: ${String(e)}`);
+        }
+        armIn();
+        continue;
+      }
+
+      if (result.status !== "ok" || !result.data) {
+        throw new Error(`bulk IN status=${result.status}`);
+      }
+
+      const chunk = new Uint8Array(
+        result.data.buffer,
+        result.data.byteOffset,
+        result.data.byteLength,
+      );
+      log(`IN bytes=${chunk.byteLength} ${toHex(chunk)}`);
+
+      if (!chunk.byteLength) {
+        // ZLP — arm again
+        armIn();
+        continue;
+      }
+
+      const frames = reassembler.push(chunk);
+      for (const frame of frames) {
+        if (isShortAck(frame.raw) && !acceptAck) {
+          log(`skip short ACK len=${frame.length} status=${frame.status}`);
+          continue;
+        }
+        log(
+          `frame cmd=0x${frame.cmd.toString(16)} len=${frame.length} status=${frame.status} reg=${frame.reg !== undefined ? "0x" + frame.reg.toString(16) : "-"}`,
+        );
+        return frame;
+      }
+
+      // Need more URB packets for this frame — arm next IN only now.
+      armIn();
+    }
+    log("framed wait exhausted");
+    throw new Error("bulk IN timeout");
   };
 
-  startBackgroundRead();
-  // Give the first IN URB a tick to arm before identify OUT (phone Chrome).
-  await delay(30);
+  const transferOut = async (data: Uint8Array): Promise<void> => {
+    let offset = 0;
+    while (offset < data.length) {
+      const slice = data.subarray(offset, offset + eps.packetSize);
+      const copy = new Uint8Array(slice.byteLength);
+      copy.set(slice);
+      const result = await dev.transferOut(eps.outEp, copy);
+      if (result.status !== "ok") {
+        throw new Error(`bulk OUT status=${result.status}`);
+      }
+      offset += slice.length;
+    }
+  };
 
   const transport: BulkTransport = {
     kind: "webusb",
     productName: dev.productName || "TSI 7545",
+    buildId: TSI7545_BUILD_ID,
     async transferOut(data: Uint8Array) {
-      let offset = 0;
-      while (offset < data.length) {
-        const slice = data.subarray(offset, offset + eps.packetSize);
-        const copy = new Uint8Array(slice.byteLength);
-        copy.set(slice);
-        const result = await dev.transferOut(eps.outEp, copy);
-        if (result.status !== "ok") {
-          throw new Error(`bulk OUT status=${result.status}`);
-        }
-        offset += slice.length;
-      }
+      log(`OUT(raw) ${toHex(data)}`);
+      await transferOut(data);
+      log("OUT(raw) ok");
+    },
+    async requestFrame(out, opts = {}) {
+      // Arm IN first so shared EP#2 does not race; then OUT (pcap: RD then response).
+      armIn();
+      log(`IN armed before OUT ep=${eps.inEp}`);
+      await delay(0);
+      log(`OUT ${toHex(out)}`);
+      await transferOut(out);
+      log("OUT ok — waiting IN frame");
+      return collectFrame(opts, true);
     },
     async transferInFrame(opts = {}) {
-      const timeoutMs = opts.timeoutMs ?? 8000;
-      const acceptAck = opts.acceptAck ?? false;
-      const deadline = Date.now() + timeoutMs;
-      reassembler.reset();
-
-      const waitForChunk = (ms: number): Promise<boolean> => {
-        if (pendingChunks.length) return Promise.resolve(true);
-        return new Promise((resolve) => {
-          const timer = setTimeout(() => {
-            const idx = waiters.indexOf(onWake);
-            if (idx >= 0) waiters.splice(idx, 1);
-            resolve(false);
-          }, ms);
-          const onWake = () => {
-            clearTimeout(timer);
-            resolve(true);
-          };
-          waiters.push(onWake);
-        });
-      };
-
-      while (Date.now() < deadline) {
-        while (pendingChunks.length) {
-          const chunk = pendingChunks.shift()!;
-          const frames = reassembler.push(chunk);
-          for (const frame of frames) {
-            if (isShortAck(frame.raw) && !acceptAck) continue;
-            return frame;
-          }
-        }
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) break;
-        await waitForChunk(Math.min(100, remaining));
-      }
-      throw new Error("bulk IN timeout");
+      return collectFrame(opts, false);
     },
     async close() {
       closed = true;
-      wake();
+      inFlight = null;
       try {
         await dev.releaseInterface(eps.iface);
       } catch {
         /* ignore */
       }
       await safeCloseDevice(dev);
+      log("closed");
     },
   };
 
@@ -288,20 +381,19 @@ async function safeCloseDevice(dev: USBDevice): Promise<void> {
 
 /**
  * Open transport: try WebUSB first, then native stub.
- * Field phones: WebUSB may work for vendor bulk on Chrome Android — verify tomorrow.
  */
 export async function openTsi7545Transport(options?: {
   preferNative?: boolean;
   device?: USBDevice;
+  onDebug?: UsbDebugFn;
 }): Promise<BulkTransport> {
   if (options?.preferNative) {
     return wrapNative(await tryOpenNativeTransport());
   }
 
   try {
-    return await openWebUsbTransport(options?.device);
+    return await openWebUsbTransport(options?.device, options?.onDebug);
   } catch (webErr) {
-    // Fall through to native boundary for Capacitor / field APK path.
     try {
       return wrapNative(await tryOpenNativeTransport());
     } catch (nativeErr) {
@@ -315,29 +407,39 @@ export async function openTsi7545Transport(options?: {
 
 function wrapNative(native: NativeBulkTransport): BulkTransport {
   const reassembler = new FrameReassembler();
+  const transferInFrame = async (opts: {
+    timeoutMs?: number;
+    acceptAck?: boolean;
+  } = {}): Promise<Frame> => {
+    const timeoutMs = opts.timeoutMs ?? 8000;
+    const acceptAck = opts.acceptAck ?? false;
+    const deadline = Date.now() + timeoutMs;
+    reassembler.reset();
+    while (Date.now() < deadline) {
+      const chunk = await native.bulkTransferIn(
+        EP_IN,
+        MAX_PACKET,
+        Math.max(50, deadline - Date.now()),
+      );
+      const frames = reassembler.push(chunk);
+      for (const frame of frames) {
+        if (isShortAck(frame.raw) && !acceptAck) continue;
+        return frame;
+      }
+    }
+    throw new Error("native bulk IN framed 逾時");
+  };
+
   return {
     kind: "native",
     productName: native.productName,
+    buildId: TSI7545_BUILD_ID,
     transferOut: (data) => native.bulkTransferOut(EP_OUT, data),
-    async transferInFrame(opts = {}) {
-      const timeoutMs = opts.timeoutMs ?? 8000;
-      const acceptAck = opts.acceptAck ?? false;
-      const deadline = Date.now() + timeoutMs;
-      reassembler.reset();
-      while (Date.now() < deadline) {
-        const chunk = await native.bulkTransferIn(
-          EP_IN,
-          MAX_PACKET,
-          Math.max(50, deadline - Date.now()),
-        );
-        const frames = reassembler.push(chunk);
-        for (const frame of frames) {
-          if (isShortAck(frame.raw) && !acceptAck) continue;
-          return frame;
-        }
-      }
-      throw new Error("native bulk IN framed 逾時");
+    async requestFrame(out, opts = {}) {
+      await native.bulkTransferOut(EP_OUT, out);
+      return transferInFrame(opts);
     },
+    transferInFrame,
     close: () => native.close(),
   };
 }

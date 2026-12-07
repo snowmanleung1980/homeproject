@@ -58,6 +58,7 @@ describe("tsi7545 endpoint resolve", () => {
     expect(eps.outEp).toBe(2);
     expect(eps.inEp).toBe(2);
     expect(eps.packetSize).toBe(64);
+    expect(eps.source).toContain("iface0");
   });
 });
 
