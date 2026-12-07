@@ -14,9 +14,12 @@ import struct
 import sys
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Optional
+
+# Packed Y-2000 / M / D / h / m / s at end of each 512-byte record body (LogDat2 Date/Time).
+RECORD_TIME_OFFSET = 496
 
 import usb.core
 import usb.util
@@ -69,13 +72,21 @@ class LogHeader:
     occupied: bool
     occupancy_id: int
     size_like: int
+    raw_body: bytes = field(default=b"", repr=False)
+    # Optional meta decoded from header when known (may be empty offline).
+    start_time: Optional[datetime] = None
+    duration_seconds: Optional[int] = None
+    interval_seconds: Optional[int] = None
 
 
 @dataclass
 class ChannelSample:
     co2_ppm: Optional[float] = None
     temp_f: Optional[float] = None
+    temp_c: Optional[float] = None
     humidity_like: Optional[float] = None
+    humidity_pct: Optional[float] = None
+    sample_time: Optional[datetime] = None
     extras: list = field(default_factory=list)
 
 
@@ -381,17 +392,55 @@ def identify(transport: Tsi7545Transport, read_fw: bool = False) -> DeviceIdenti
     return DeviceIdentity(model=model, serial=serial, firmware=fw)
 
 
+def decode_packed_datetime(raw6: bytes) -> Optional[datetime]:
+    """Decode 6-byte Y-2000,M,D,h,m,s (observed at record body+496)."""
+    if len(raw6) < 6:
+        return None
+    y, m, d, hh, mm, ss = raw6[:6]
+    try:
+        if not (0 <= y <= 99 and 1 <= m <= 12 and 1 <= d <= 31 and hh < 24 and mm < 60 and ss < 60):
+            return None
+        return datetime(2000 + y, m, d, hh, mm, ss)
+    except ValueError:
+        return None
+
+
+def encode_packed_datetime(dt: datetime) -> bytes:
+    y = dt.year - 2000
+    if not (0 <= y <= 99):
+        raise ValueError(f"year out of packed range: {dt}")
+    return bytes([y, dt.month, dt.day, dt.hour, dt.minute, dt.second])
+
+
 def parse_log_header(log_index: int, frame: Frame) -> LogHeader:
     body = strip_type_tag(frame.payload)
     name = read_ascii_field(body, 0, 12) or f"Slot {log_index}"
     occupancy_id = struct.unpack_from("<I", body, 12)[0] if len(body) >= 16 else EMPTY_OCCUPANCY
     size_like = struct.unpack_from("<I", body, 16)[0] if len(body) >= 20 else 0
+    start_time = None
+    duration_seconds = None
+    interval_seconds = None
+    # Scan header for packed datetimes (same layout as record tail).
+    for off in range(20, max(20, len(body) - 5)):
+        dt = decode_packed_datetime(body[off : off + 6])
+        if dt is not None and start_time is None:
+            start_time = dt
+    # Heuristic: three LE float32 12.0 at +40 are common; following BE-ish
+    # trailing bytes 60 often appear — treat as possible interval seconds when 1..3600.
+    if len(body) >= 64 and body[60:64] == bytes([0, 0, 0, 0x3C]):
+        interval_seconds = 60
+    elif len(body) >= 64 and body[63] in range(1, 61) and body[60:63] == b"\x00\x00\x00":
+        interval_seconds = int(body[63])
     return LogHeader(
         log_index=log_index,
         name=name,
         occupied=occupancy_id != EMPTY_OCCUPANCY,
         occupancy_id=occupancy_id,
         size_like=size_like,
+        raw_body=bytes(body),
+        start_time=start_time,
+        duration_seconds=duration_seconds,
+        interval_seconds=interval_seconds,
     )
 
 
@@ -435,6 +484,16 @@ def decode_record_body(body: bytes) -> ChannelSample:
             sample.extras.append(
                 {"offset": p["offset"], "value": round(v, 3), "flag": flag}
             )
+
+    if sample.temp_f is not None:
+        sample.temp_c = (sample.temp_f - 32.0) * 5.0 / 9.0
+    if sample.humidity_like is not None:
+        # Instrument stores RH as 0–1 fraction; LogDat2 uses %rh.
+        sample.humidity_pct = (
+            sample.humidity_like * 100.0 if sample.humidity_like <= 1.5 else sample.humidity_like
+        )
+    if len(body) >= RECORD_TIME_OFFSET + 6:
+        sample.sample_time = decode_packed_datetime(body[RECORD_TIME_OFFSET : RECORD_TIME_OFFSET + 6])
     return sample
 
 
@@ -629,6 +688,141 @@ def csv_escape(value: str) -> str:
     return value
 
 
+def test_id_from_name(name: str) -> str:
+    m = re.search(r"(\d+)\s*$", name.strip())
+    return m.group(1).zfill(3) if m else ""
+
+
+def format_duration(seconds: int) -> str:
+    if seconds < 0:
+        seconds = 0
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    return f"{days}:{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def resolve_log_times(
+    header: LogHeader,
+    records: list[LogRecord],
+) -> tuple[Optional[datetime], Optional[int], list[Optional[datetime]]]:
+    """Return (start_time, duration_seconds, per-record sample times)."""
+    sample_times: list[Optional[datetime]] = []
+    for rec in records:
+        st = rec.channels.sample_time
+        if st is None and len(rec.body) >= RECORD_TIME_OFFSET + 6:
+            st = decode_packed_datetime(rec.body[RECORD_TIME_OFFSET : RECORD_TIME_OFFSET + 6])
+        sample_times.append(st)
+
+    known = [t for t in sample_times if t is not None]
+    start = header.start_time
+    duration = header.duration_seconds
+
+    if start is None and header.interval_seconds and known:
+        # Single-point logs: LogDat2 Start = first sample − interval.
+        start = known[0] - timedelta(seconds=header.interval_seconds)
+    if start is None and len(known) >= 2:
+        start = known[0]
+    if duration is None and start is not None and known:
+        duration = int((known[-1] - start).total_seconds())
+        if duration < 0:
+            duration = 0
+    if duration is None and len(known) >= 2:
+        duration = int((known[-1] - known[0]).total_seconds())
+    return start, duration, sample_times
+
+
+def write_logdat2_file(
+    path: Path,
+    identity: DeviceIdentity,
+    dl: DownloadedLog,
+    *,
+    calibration_meter: str = "",
+) -> Path:
+    """Write LogDat2-like ASCII TSV (.xls extension convention)."""
+    start, duration, sample_times = resolve_log_times(dl.header, dl.records)
+    test_id = test_id_from_name(dl.header.name)
+    notes = dl.header.name
+
+    rows: list[tuple[datetime, float, float, float]] = []
+    for rec, st in zip(dl.records, sample_times):
+        ch = rec.channels
+        if st is None or ch.co2_ppm is None or ch.temp_c is None or ch.humidity_pct is None:
+            # Still emit row if we have channels but no time
+            if ch.co2_ppm is None:
+                continue
+            st = st or datetime(2000, 1, 1)
+        temp_c = ch.temp_c if ch.temp_c is not None else (
+            (ch.temp_f - 32.0) * 5.0 / 9.0 if ch.temp_f is not None else float("nan")
+        )
+        hum = ch.humidity_pct if ch.humidity_pct is not None else (
+            ch.humidity_like * 100.0
+            if ch.humidity_like is not None and ch.humidity_like <= 1.5
+            else (ch.humidity_like or float("nan"))
+        )
+        rows.append((st, float(ch.co2_ppm), float(temp_c), float(hum)))
+
+    if not rows and not dl.records:
+        path.write_text("LogDat2 Data File\n\n(no records)\n", encoding="utf-8")
+        return path
+
+    co2s = [r[1] for r in rows]
+    ts = [r[2] for r in rows]
+    hs = [r[3] for r in rows]
+
+    def fmt_num(v: float, digits: int) -> str:
+        if digits == 0:
+            return str(int(round(v)))
+        return f"{v:.{digits}f}"
+
+    start_date = start.strftime("%d/%m/%Y") if start else ""
+    start_time = start.strftime("%H:%M:%S") if start else ""
+    dur_s = duration if duration is not None else 0
+    lines = [
+        "LogDat2 Data File",
+        "",
+        f"Model Number:\t{identity.model}",
+        f"Serial Number:\t{identity.serial}",
+        f"Test ID:\t{test_id}",
+        f"Test Abbreviation:\t{dl.header.name}",
+        f"Start Date:\t{start_date}",
+        f"Start Time:\t{start_time}",
+        f"Duration (dd:hh:mm:ss):\t{format_duration(dur_s)}",
+        f"Number of points:\t{len(rows)}",
+        f"Notes:\t{notes}",
+        "",
+        "Statistics\tChannel:\tCO2\tT\tH",
+        "\tUnits:\tppm\tdeg C\t%rh",
+        f"\tAverage:\t{fmt_num(sum(co2s)/len(co2s),0) if co2s else ''}\t{fmt_num(sum(ts)/len(ts),1) if ts else ''}\t{fmt_num(sum(hs)/len(hs),1) if hs else ''}",
+        f"\tMinimum:\t{fmt_num(min(co2s),0) if co2s else ''}\t{fmt_num(min(ts),1) if ts else ''}\t{fmt_num(min(hs),1) if hs else ''}",
+    ]
+    if rows:
+        rmin, rmax = rows[0], rows[0]
+        lines += [
+            f"\tTime of Minimum:\t{rmin[0].strftime('%H:%M:%S')}\t{rmin[0].strftime('%H:%M:%S')}\t{rmin[0].strftime('%H:%M:%S')}",
+            f"\tDate of Minimum:\t{rmin[0].strftime('%d/%m/%Y')}\t{rmin[0].strftime('%d/%m/%Y')}\t{rmin[0].strftime('%d/%m/%Y')}",
+            f"\tMaximum:\t{fmt_num(max(co2s),0)}\t{fmt_num(max(ts),1)}\t{fmt_num(max(hs),1)}",
+            f"\tTime of Maximum:\t{rmax[0].strftime('%H:%M:%S')}\t{rmax[0].strftime('%H:%M:%S')}\t{rmax[0].strftime('%H:%M:%S')}",
+            f"\tDate of Maximum:\t{rmax[0].strftime('%d/%m/%Y')}\t{rmax[0].strftime('%d/%m/%Y')}\t{rmax[0].strftime('%d/%m/%Y')}",
+        ]
+    lines += [
+        "",
+        f"Calibration\tMeter:\t{calibration_meter}",
+        "Calibration\tSensor:",
+        "\tCal. Date",
+        "",
+        "Date\tTime\tCO2\tT\tH",
+        "dd/MM/yyyy\thh:mm:ss\tppm\tdeg C\t%rh",
+    ]
+    for st, co2, temp_c, hum in rows:
+        lines.append(
+            f"{st.strftime('%d/%m/%Y')}\t{st.strftime('%H:%M:%S')}\t"
+            f"{fmt_num(co2,0)}\t{fmt_num(temp_c,1)}\t{fmt_num(hum,1)}"
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
 def write_csv_files(
     out_dir: Path,
     identity: DeviceIdentity,
@@ -646,6 +840,8 @@ def write_csv_files(
             f"_log{dl.header.log_index:02d}{name_part}_{stamp}.csv"
         )
         path = out_dir / filename
+        start, duration, sample_times = resolve_log_times(dl.header, dl.records)
+        started_at = start.isoformat(timespec="seconds") if start else ""
         header = [
             "device_model",
             "serial",
@@ -653,66 +849,136 @@ def write_csv_files(
             "started_at",
             "log_name",
             "sample_index",
-            "co2_ppm_partial",
-            "temp_f_partial",
-            "humidity_like_partial",
+            "sample_date",
+            "sample_time",
+            "co2_ppm",
+            "temp_c",
+            "temp_f",
+            "humidity_pct",
+            "duration_seconds",
             "extras_json",
             "body_hex512",
-            "channel_map",
             "download_partial",
             "stop_reason",
         ]
         lines = [",".join(header)]
-        for rec in dl.records:
+        for rec, st in zip(dl.records, sample_times):
             ch = rec.channels
             extras = json.dumps(ch.extras, separators=(",", ":"))
             cells = [
                 csv_escape(identity.model),
                 csv_escape(identity.serial),
                 str(dl.header.log_index),
-                "",
+                csv_escape(started_at),
                 csv_escape(dl.header.name),
                 str(rec.record_index),
+                st.strftime("%d/%m/%Y") if st else "",
+                st.strftime("%H:%M:%S") if st else "",
                 "" if ch.co2_ppm is None else f"{ch.co2_ppm:.3f}",
+                "" if ch.temp_c is None else f"{ch.temp_c:.3f}",
                 "" if ch.temp_f is None else f"{ch.temp_f:.3f}",
-                "" if ch.humidity_like is None else f"{ch.humidity_like:.3f}",
+                "" if ch.humidity_pct is None else f"{ch.humidity_pct:.3f}",
+                "" if duration is None else str(duration),
                 csv_escape(extras),
                 rec.body.hex(),
-                "partial",
                 "1" if dl.partial else "0",
                 csv_escape(dl.stop_reason),
             ]
             lines.append(",".join(cells))
-        if not dl.records:
-            lines.append(
-                ",".join(
-                    [
-                        csv_escape(identity.model),
-                        csv_escape(identity.serial),
-                        str(dl.header.log_index),
-                        "",
-                        csv_escape(dl.header.name),
-                        "",
-                        "",
-                        "",
-                        "",
-                        "[]",
-                        "",
-                        "partial",
-                        "1",
-                        csv_escape(dl.stop_reason),
-                    ]
-                )
-            )
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         paths.append(path)
 
-        # Also dump raw 512-byte records for offline decode.
+        # LogDat2-shaped TSV (official .xls naming).
+        xls_name = f"{sanitize_filename(dl.header.name)}.xls"
+        xls_path = out_dir / xls_name
+        write_logdat2_file(xls_path, identity, dl)
+        paths.append(xls_path)
+
+        # Raw record dumps + header body for offline re-decode.
         raw_dir = out_dir / "raw" / f"log{dl.header.log_index:02d}"
         raw_dir.mkdir(parents=True, exist_ok=True)
+        if dl.header.raw_body:
+            (raw_dir / "header.bin").write_bytes(dl.header.raw_body)
         for rec in dl.records:
             (raw_dir / f"rec{rec.record_index:05d}.bin").write_bytes(rec.body)
     return paths
+
+
+def export_from_download_dir(download_dir: Path, out_dir: Optional[Path] = None) -> list[Path]:
+    """Offline LogDat2/CSV rebuild from a previous downloads/ folder."""
+    catalog_path = download_dir / "catalog.json"
+    if not catalog_path.is_file():
+        raise FileNotFoundError(f"missing catalog.json in {download_dir}")
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    identity = DeviceIdentity(**catalog["identity"])
+    batch_at = datetime.now().astimezone()
+    out = out_dir or (download_dir / "logdat2_export")
+    out.mkdir(parents=True, exist_ok=True)
+
+    downloads: list[DownloadedLog] = []
+    for h in catalog.get("headers", []):
+        if not h.get("occupied"):
+            continue
+        log_index = int(h["log_index"])
+        raw_dir = download_dir / "raw" / f"log{log_index:02d}"
+        header_raw = b""
+        hdr_path = raw_dir / "header.bin"
+        if hdr_path.is_file():
+            header_raw = hdr_path.read_bytes()
+        header = LogHeader(
+            log_index=log_index,
+            name=h.get("name") or f"Slot {log_index}",
+            occupied=True,
+            occupancy_id=int(h.get("occupancy_id") or 0),
+            size_like=int(h.get("size_like") or 0),
+            raw_body=header_raw,
+        )
+        if header_raw:
+            # Re-parse meta from saved header body.
+            fake = Frame(cmd=2, length=8 + 2 + len(header_raw), status=0, reg=REG_LOG_HEADER,
+                         payload=b"\x01\x00" + header_raw, raw=b"")
+            parsed = parse_log_header(log_index, fake)
+            header = parsed
+
+        records: list[LogRecord] = []
+        for bin_path in sorted(raw_dir.glob("rec*.bin")):
+            body = bin_path.read_bytes()
+            if len(body) < RECORD_BODY_BYTES:
+                body = body + b"\x00" * (RECORD_BODY_BYTES - len(body))
+            m = re.search(r"rec(\d+)", bin_path.name)
+            ri = int(m.group(1)) if m else len(records)
+            records.append(
+                LogRecord(
+                    log_index=log_index,
+                    record_index=ri,
+                    body=body[:RECORD_BODY_BYTES],
+                    channels=decode_record_body(body[:RECORD_BODY_BYTES]),
+                )
+            )
+        downloads.append(
+            DownloadedLog(
+                header=header,
+                records=records,
+                partial=False,
+                stop_reason="end",
+            )
+        )
+
+    return write_csv_files(out, identity, downloads, batch_at)
+
+
+def header_to_json(h: LogHeader) -> dict:
+    return {
+        "log_index": h.log_index,
+        "name": h.name,
+        "occupied": h.occupied,
+        "occupancy_id": h.occupancy_id,
+        "size_like": h.size_like,
+        "start_time": h.start_time.isoformat(timespec="seconds") if h.start_time else None,
+        "duration_seconds": h.duration_seconds,
+        "interval_seconds": h.interval_seconds,
+        "has_raw_body": bool(h.raw_body),
+    }
 
 
 def parse_args() -> argparse.Namespace:
@@ -737,11 +1003,85 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Only survey catalog; do not download records",
     )
+    p.add_argument(
+        "--from-dir",
+        type=Path,
+        default=None,
+        help="Offline: rebuild CSV + LogDat2 .xls from an existing downloads/ folder",
+    )
+    p.add_argument(
+        "--assume-interval-sec",
+        type=int,
+        default=None,
+        help="When header has no start/interval, assume this logging interval (seconds) "
+        "so Start = first_sample − interval (LogDat2 single-point pattern)",
+    )
     return p.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    if args.from_dir is not None:
+        download_dir = args.from_dir
+        catalog = json.loads((download_dir / "catalog.json").read_text(encoding="utf-8"))
+        identity = DeviceIdentity(**catalog["identity"])
+        batch_at = datetime.now().astimezone()
+        out = args.out_dir or (download_dir / "logdat2_export")
+        out.mkdir(parents=True, exist_ok=True)
+        dls: list[DownloadedLog] = []
+        for h in catalog.get("headers", []):
+            if not h.get("occupied"):
+                continue
+            log_index = int(h["log_index"])
+            raw_dir = download_dir / "raw" / f"log{log_index:02d}"
+            header_raw = b""
+            hdr_path = raw_dir / "header.bin"
+            if hdr_path.is_file():
+                header_raw = hdr_path.read_bytes()
+            if header_raw:
+                fake = Frame(
+                    cmd=2,
+                    length=10 + len(header_raw),
+                    status=0,
+                    reg=REG_LOG_HEADER,
+                    payload=b"\x01\x00" + header_raw,
+                    raw=b"",
+                )
+                header = parse_log_header(log_index, fake)
+            else:
+                header = LogHeader(
+                    log_index=log_index,
+                    name=h.get("name") or f"Slot {log_index}",
+                    occupied=True,
+                    occupancy_id=int(h.get("occupancy_id") or 0),
+                    size_like=int(h.get("size_like") or 0),
+                )
+            if args.assume_interval_sec and header.interval_seconds is None:
+                header.interval_seconds = args.assume_interval_sec
+            records: list[LogRecord] = []
+            for bin_path in sorted(raw_dir.glob("rec*.bin")):
+                body = bin_path.read_bytes()
+                if len(body) < RECORD_BODY_BYTES:
+                    body = body + b"\x00" * (RECORD_BODY_BYTES - len(body))
+                m = re.search(r"rec(\d+)", bin_path.name)
+                ri = int(m.group(1)) if m else len(records)
+                records.append(
+                    LogRecord(
+                        log_index=log_index,
+                        record_index=ri,
+                        body=body[:RECORD_BODY_BYTES],
+                        channels=decode_record_body(body[:RECORD_BODY_BYTES]),
+                    )
+                )
+            dls.append(
+                DownloadedLog(header=header, records=records, partial=False, stop_reason="end")
+            )
+        paths = write_csv_files(out, identity, dls, batch_at)
+        print("[offline] wrote:")
+        for p in paths:
+            print(f"  {p} ({p.stat().st_size} bytes)")
+        return 0
+
     batch_at = datetime.now().astimezone()
     transport = Tsi7545Transport(timeout_ms=args.timeout_ms)
     try:
@@ -768,13 +1108,18 @@ def main() -> int:
             out_dir = root / f"7545_{sanitize_filename(identity.serial)}_{stamp}"
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        if args.assume_interval_sec:
+            for h in headers:
+                if h.occupied and h.interval_seconds is None:
+                    h.interval_seconds = args.assume_interval_sec
+
         catalog_path = out_dir / "catalog.json"
         catalog_path.write_text(
             json.dumps(
                 {
                     "when": batch_at.isoformat(timespec="seconds"),
                     "identity": asdict(identity),
-                    "headers": [asdict(h) for h in headers],
+                    "headers": [header_to_json(h) for h in headers],
                     "occupied_count": len(occupied),
                 },
                 indent=2,
@@ -798,7 +1143,7 @@ def main() -> int:
             "identity": asdict(identity),
             "out_dir": str(out_dir),
             "catalog": str(catalog_path),
-            "occupied": [asdict(h) for h in occupied],
+            "occupied": [header_to_json(h) for h in occupied],
             "downloads": [
                 {
                     "log_index": d.header.log_index,
