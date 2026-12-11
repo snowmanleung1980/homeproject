@@ -491,23 +491,74 @@ def duplicates_delete_commit(bid: int, body: DupDeleteBody):
 
 
 @app.get("/api/delete/audit")
-def delete_audit_list(batch_id: int | None = None, limit: int = 100):
+def delete_audit_list(
+    batch_id: int | None = None,
+    limit: int = 100,
+    action_status: str | None = None,
+):
+    """Recent delete_audit rows. Filter: batch_id, limit, action_status (comma-separated)."""
     c = conn()
     try:
-        limit = max(1, min(int(limit or 100), 500))
-        if batch_id is not None:
-            rows = c.execute(
-                """SELECT * FROM delete_audit WHERE batch_id=?
-                   ORDER BY id DESC LIMIT ?""",
-                (batch_id, limit),
-            ).fetchall()
-        else:
-            rows = c.execute(
-                "SELECT * FROM delete_audit ORDER BY id DESC LIMIT ?", (limit,)
-            ).fetchall()
-        return {"items": [dict(r) for r in rows]}
+        return delm.list_audit(
+            c, batch_id=batch_id, limit=limit, action_status=action_status,
+        )
     finally:
         c.close()
+
+
+class DeleteUndoBody(BaseModel):
+    audit_ids: list[int] | None = None
+    job_id: str | None = None
+
+
+@app.post("/api/delete/undo")
+def delete_undo(body: DeleteUndoBody):
+    """Restore quarantine → src_path (conflict rename if occupied).
+
+    Claims the same Job mutex as delete/commit; Runner active for target batch
+    refused inside undo_deletes. Waits for the worker so response includes counts.
+    """
+    if not body.audit_ids and not body.job_id:
+        raise HTTPException(400, "audit_ids[] and/or job_id required")
+
+    box: dict = {}
+
+    def _run(j, audit_ids, job_id):
+        c2 = dbm.connect(cfg["db_path"])
+        try:
+            j.progress(message="還原隔離檔…")
+            result = delm.undo_deletes(
+                c2, cfg,
+                audit_ids=audit_ids,
+                job_id=job_id,
+                job=None,  # already holding Job slot
+                runner=runner,
+            )
+            box["result"] = result
+            j.progress(
+                done=result.get("success_count") or 0,
+                total=(result.get("success_count") or 0) + (result.get("fail_count") or 0),
+                message=(
+                    f"還原成功 {result.get('success_count', 0)}／"
+                    f"失敗 {result.get('fail_count', 0)}"
+                ),
+            )
+            j.state["result"] = result
+        except delm.DeleteError as e:
+            box["error"] = str(e)
+            j.state["message"] = f"錯誤: {e}"
+            raise
+        finally:
+            c2.close()
+
+    if not job.start("還原隔離", _run, body.audit_ids, body.job_id):
+        raise HTTPException(400, "已有索引/備份/刪除工作在進行")
+    # Wait so UI can show success/fail counts immediately
+    if job.thread is not None:
+        job.thread.join(timeout=600)
+    if "error" in box:
+        raise HTTPException(400, box["error"])
+    return box.get("result") or {"ok": False, "restored": [], "errors": [], "success_count": 0, "fail_count": 0}
 
 
 # ---------- 結果 ----------

@@ -1,7 +1,8 @@
-"""Find-duplicates Phase B: dry-run / quarantine commit / confirm_token.
+"""Find-duplicates Phase B/C: dry-run / quarantine commit / undo / audit.
 
 Modes: same_share_quarantine | local_quarantine | script_only (permanent gated).
 Never trusts os.access for SMB write probes — create→replace→delete temp files.
+Phase C: GET audit filters, undo with undo_days + path-conflict rename.
 """
 from __future__ import annotations
 
@@ -1000,6 +1001,278 @@ def commit_delete(
     }
 
 
+# ---------- Phase C: audit list / undo ----------
+
+UNDOABLE_STATUSES = frozenset({"quarantined", "partial_failed"})
+
+
+def _parse_audit_created_at(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    s = str(raw).strip()
+    try:
+        if s.endswith("Z"):
+            return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _undo_expired(created_at: str | None, undo_days: int, now: datetime | None = None) -> bool:
+    """True when created_at is older than undo_days (UTC). Missing/unparseable → not expired."""
+    if undo_days <= 0:
+        return False
+    created = _parse_audit_created_at(created_at)
+    if created is None:
+        return False
+    now = now or datetime.now(timezone.utc)
+    return (now - created).total_seconds() > float(undo_days) * 86400.0
+
+
+def _conflict_restore_path(src: str, audit_id: int) -> str:
+    """Occupied src_path → unique sibling with _restored + audit id + timestamp."""
+    base, ext = os.path.splitext(src)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    candidate = f"{base}_restored_{audit_id}_{stamp}{ext}"
+    n = 0
+    while os.path.exists(candidate):
+        n += 1
+        candidate = f"{base}_restored_{audit_id}_{stamp}_{n}{ext}"
+    return candidate
+
+
+def list_audit(
+    conn: sqlite3.Connection,
+    *,
+    batch_id: int | None = None,
+    limit: int = 100,
+    action_status: str | None = None,
+) -> dict[str, Any]:
+    """Recent delete_audit rows; optional batch_id and action_status filter."""
+    limit = max(1, min(int(limit or 100), 500))
+    clauses: list[str] = []
+    args: list[Any] = []
+    if batch_id is not None:
+        clauses.append("batch_id=?")
+        args.append(int(batch_id))
+    statuses: list[str] = []
+    if action_status:
+        statuses = [s.strip() for s in str(action_status).split(",") if s.strip()]
+        if len(statuses) == 1:
+            clauses.append("action_status=?")
+            args.append(statuses[0])
+        elif statuses:
+            placeholders = ",".join("?" * len(statuses))
+            clauses.append(f"action_status IN ({placeholders})")
+            args.extend(statuses)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    rows = conn.execute(
+        f"SELECT * FROM delete_audit{where} ORDER BY id DESC LIMIT ?",
+        (*args, limit),
+    ).fetchall()
+    return {
+        "items": [dict(r) for r in rows],
+        "count": len(rows),
+        "limit": limit,
+        "batch_id": batch_id,
+        "action_status": statuses if statuses else None,
+    }
+
+
+def _resolve_undo_ids(
+    conn: sqlite3.Connection,
+    audit_ids: list[int] | None,
+    job_id: str | None,
+) -> list[int]:
+    ids: list[int] = []
+    seen: set[int] = set()
+    if audit_ids:
+        for raw in audit_ids:
+            try:
+                aid = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if aid in seen:
+                continue
+            seen.add(aid)
+            ids.append(aid)
+    if job_id:
+        jid = str(job_id).strip()
+        if jid:
+            for r in conn.execute(
+                "SELECT id FROM delete_audit WHERE job_id=? ORDER BY id",
+                (jid,),
+            ):
+                aid = int(r["id"])
+                if aid not in seen:
+                    seen.add(aid)
+                    ids.append(aid)
+    if not ids:
+        raise DeleteError("audit_ids[] and/or job_id required")
+    return ids
+
+
+def _sync_photo_after_restore(
+    conn: sqlite3.Connection,
+    photo_id: int,
+    original_src: str,
+    restored_to: str,
+) -> None:
+    """Clear quarantined_at when no undoable audit remains; retarget path/sidecar on conflict."""
+    left = conn.execute(
+        """SELECT COUNT(*) AS n FROM delete_audit
+           WHERE photo_id=? AND action_status IN ('quarantined','partial_failed')""",
+        (photo_id,),
+    ).fetchone()["n"]
+    if int(left) == 0:
+        conn.execute(
+            "UPDATE photos SET quarantined_at=NULL WHERE id=?",
+            (photo_id,),
+        )
+    if restored_to == original_src:
+        return
+    photo = conn.execute(
+        "SELECT path, sidecar FROM photos WHERE id=?", (photo_id,)
+    ).fetchone()
+    if not photo:
+        return
+    if photo["path"] and os.path.normcase(photo["path"]) == os.path.normcase(original_src):
+        conn.execute("UPDATE photos SET path=? WHERE id=?", (restored_to, photo_id))
+    elif photo["sidecar"] and os.path.normcase(photo["sidecar"]) == os.path.normcase(original_src):
+        conn.execute("UPDATE photos SET sidecar=? WHERE id=?", (restored_to, photo_id))
+
+
+def _reinsert_files_row(conn: sqlite3.Connection, path: str, root: str | None = None) -> None:
+    if not os.path.isfile(path):
+        return
+    st = os.stat(path)
+    fp = cache.safe_fingerprint(path)
+    conn.execute(
+        """INSERT INTO files(path, root, size, mtime, fp, last_seen, missing_since)
+           VALUES (?,?,?,?,?,?,NULL)
+           ON CONFLICT(path) DO UPDATE SET
+             size=excluded.size, mtime=excluded.mtime, fp=excluded.fp,
+             last_seen=excluded.last_seen, missing_since=NULL""",
+        (path, root, st.st_size, st.st_mtime, fp, time.time()),
+    )
+
+
+def undo_deletes(
+    conn: sqlite3.Connection,
+    cfg: dict,
+    *,
+    audit_ids: list[int] | None = None,
+    job_id: str | None = None,
+    job=None,
+    runner=None,
+) -> dict[str, Any]:
+    """Restore quarantine → src_path (or conflict rename); clear quarantined_at; reinsert files."""
+    if job is not None and job.is_active():
+        raise DeleteError("Job busy — refuse undo (same mutex as delete/commit)")
+
+    dcfg = effective_delete_cfg(conn, cfg)
+    undo_days = int(dcfg.get("undo_days") or 14)
+    ids = _resolve_undo_ids(conn, audit_ids, job_id)
+
+    # Preflight: runner mutex + undo_days (refuse entire request if any expired target)
+    rows_by_id: dict[int, sqlite3.Row] = {}
+    for aid in ids:
+        row = conn.execute("SELECT * FROM delete_audit WHERE id=?", (aid,)).fetchone()
+        if not row:
+            continue
+        rows_by_id[aid] = row
+        if row["action_status"] not in UNDOABLE_STATUSES:
+            continue
+        if runner is not None and runner.is_active() and getattr(runner, "batch_id", None) == row["batch_id"]:
+            raise DeleteError(
+                f"batch Runner active for batch_id={row['batch_id']} — refuse undo"
+            )
+        if _undo_expired(row["created_at"], undo_days):
+            raise DeleteError(
+                f"undo window expired for audit_id={aid} "
+                f"(undo_days={undo_days}, created_at={row['created_at']}); "
+                "quarantine not auto-purged — restore refused"
+            )
+
+    restored: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    now = _utc_now()
+
+    with conn:  # BEGIN IMMEDIATE
+        for aid in ids:
+            row = rows_by_id.get(aid)
+            if not row:
+                errors.append({"id": aid, "error": "not found"})
+                continue
+            status = row["action_status"]
+            if status not in UNDOABLE_STATUSES:
+                errors.append({"id": aid, "error": f"status={status}"})
+                continue
+            if _undo_expired(row["created_at"], undo_days):
+                errors.append({
+                    "id": aid,
+                    "error": f"undo window expired (undo_days={undo_days})",
+                })
+                continue
+
+            src_orig = row["src_path"]
+            qpath = row["quarantine_path"]
+            restored_to = src_orig
+            conflict = False
+            note = None
+            try:
+                if qpath and os.path.isfile(qpath):
+                    os.makedirs(os.path.dirname(src_orig) or ".", exist_ok=True)
+                    if os.path.exists(src_orig):
+                        restored_to = _conflict_restore_path(src_orig, aid)
+                        conflict = True
+                        note = (
+                            f"src_path occupied; restored to {restored_to}"
+                        )
+                        _move_one(qpath, restored_to)
+                    else:
+                        _move_one(qpath, src_orig)
+                        restored_to = src_orig
+                elif qpath and not os.path.isfile(qpath):
+                    # Quarantine missing — still mark restored if src already present
+                    if os.path.isfile(src_orig):
+                        note = "quarantine_path missing; src_path already present"
+                        restored_to = src_orig
+                    else:
+                        raise OSError(f"quarantine file missing: {qpath}")
+
+                err_msg = note
+                conn.execute(
+                    """UPDATE delete_audit
+                       SET action_status='restored', restored_at=?, error_msg=?
+                       WHERE id=?""",
+                    (now, err_msg, aid),
+                )
+                _sync_photo_after_restore(conn, int(row["photo_id"]), src_orig, restored_to)
+                _reinsert_files_row(conn, restored_to)
+                restored.append({
+                    "id": aid,
+                    "photo_id": row["photo_id"],
+                    "src_path": src_orig,
+                    "restored_to": restored_to,
+                    "conflict": conflict,
+                })
+            except OSError as e:
+                errors.append({"id": aid, "error": f"{type(e).__name__}: {e}"})
+
+    return {
+        "ok": True,
+        "restored": restored,
+        "errors": errors,
+        "success_count": len(restored),
+        "fail_count": len(errors),
+        "undo_days": undo_days,
+    }
+
+
 def undo_audit_rows(
     conn: sqlite3.Connection,
     cfg: dict,
@@ -1008,55 +1281,15 @@ def undo_audit_rows(
     job=None,
     runner=None,
 ) -> dict[str, Any]:
-    """Minimal undo for smoke / Phase B helper. Full UI is Phase C."""
-    if job is not None and job.is_active():
-        raise DeleteError("Job busy — refuse undo")
-    restored = []
-    errors = []
-    with conn:
-        for aid in audit_ids:
-            row = conn.execute("SELECT * FROM delete_audit WHERE id=?", (aid,)).fetchone()
-            if not row:
-                errors.append({"id": aid, "error": "not found"})
-                continue
-            if row["action_status"] not in ("quarantined", "partial_failed"):
-                errors.append({"id": aid, "error": f"status={row['action_status']}"})
-                continue
-            if runner is not None and runner.is_active() and getattr(runner, "batch_id", None) == row["batch_id"]:
-                raise DeleteError("batch Runner active — refuse undo")
-            src, qpath = row["src_path"], row["quarantine_path"]
-            try:
-                if qpath and os.path.isfile(qpath):
-                    os.makedirs(os.path.dirname(src) or ".", exist_ok=True)
-                    if os.path.exists(src):
-                        # Collision: rename restore target
-                        base, ext = os.path.splitext(src)
-                        alt = f"{base}__restored_{aid}{ext}"
-                        _move_one(qpath, alt)
-                        src = alt
-                    else:
-                        _move_one(qpath, src)
-                conn.execute(
-                    """UPDATE delete_audit SET action_status='restored', restored_at=? WHERE id=?""",
-                    (_utc_now(), aid),
-                )
-                conn.execute(
-                    "UPDATE photos SET quarantined_at=NULL WHERE id=?",
-                    (row["photo_id"],),
-                )
-                # Re-insert files row (best-effort)
-                if os.path.isfile(src):
-                    st = os.stat(src)
-                    fp = cache.safe_fingerprint(src)
-                    conn.execute(
-                        """INSERT INTO files(path, root, size, mtime, fp, last_seen, missing_since)
-                           VALUES (?,?,?,?,?,?,NULL)
-                           ON CONFLICT(path) DO UPDATE SET
-                             size=excluded.size, mtime=excluded.mtime, fp=excluded.fp,
-                             last_seen=excluded.last_seen, missing_since=NULL""",
-                        (src, None, st.st_size, st.st_mtime, fp, time.time()),
-                    )
-                restored.append(aid)
-            except OSError as e:
-                errors.append({"id": aid, "error": str(e)})
-    return {"ok": True, "restored": restored, "errors": errors}
+    """Compatibility wrapper (Phase B smoke + callers) → undo_deletes."""
+    result = undo_deletes(
+        conn, cfg, audit_ids=audit_ids, job=job, runner=runner,
+    )
+    # Legacy shape: restored as id list
+    return {
+        "ok": result["ok"],
+        "restored": [r["id"] if isinstance(r, dict) else r for r in result["restored"]],
+        "errors": result["errors"],
+        "success_count": result["success_count"],
+        "fail_count": result["fail_count"],
+    }
