@@ -84,6 +84,7 @@ async function refreshBatches() {
         <td>${b.id}</td><td>${esc(b.name)}</td><td>${STATUS[b.status] || b.status}</td>
         <td>${p.total}</td><td>${p.cand}</td><td>${p.vlm_done}/${p.cand}</td>
         <td><button data-s="${b.id}">開始/續跑</button> <button class="gray" data-v="${b.id}">看結果</button>
+        <button class="gray" data-f="${b.id}">找重複</button>
         <button class="red" data-d="${b.id}">刪除</button></td></tr>`;
     }).join("");
   $("batches").querySelectorAll("[data-s]").forEach((x) => (x.onclick = async () => {
@@ -92,6 +93,7 @@ async function refreshBatches() {
     pollStatus();
   }));
   $("batches").querySelectorAll("[data-v]").forEach((x) => (x.onclick = () => { selBatch = +x.dataset.v; showResults(); refreshBatches(); }));
+  $("batches").querySelectorAll("[data-f]").forEach((x) => (x.onclick = () => { selBatch = +x.dataset.f; openFindDup(); }));
   $("batches").querySelectorAll("[data-d]").forEach((x) => (x.onclick = async () => {
     if (!confirm("刪除此批次的進度與筆電上的縮圖快取? (不會動 NAS 與 output)")) return;
     try { await api(`/api/batches/${x.dataset.d}`, { method: "DELETE" }); } catch (e) { alert(e.message); }
@@ -188,6 +190,111 @@ $("export").onclick = async () => {
   try { await post(`/api/batches/${selBatch}/export`); pollStatus(); } catch (e) { alert(e.message); }
 };
 $("openout").onclick = () => post("/api/open-output");
+
+// ---------- 找重複 (Phase A) ----------
+const fmtBytes = (n) => {
+  n = Number(n) || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + " MB";
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + " KB";
+  return n + " B";
+};
+let dupVersion = 0;
+
+async function openFindDup() {
+  if (!selBatch) { alert("請先選一個批次"); return; }
+  $("duppanel").style.display = "block";
+  await loadFindDup();
+}
+async function loadFindDup() {
+  if (!selBatch) return;
+  $("dupmsg").textContent = "載入中…";
+  try {
+    const kind = $("dupkind").value;
+    const media = $("dupmedia").value;
+    const r = await api(`/api/batches/${selBatch}/duplicates?kind=${kind}&media=${media}&min_size=2`);
+    dupVersion = r.dup_selection_version || 0;
+    $("duptitle").textContent = `批次 #${selBatch} · ${r.count} 組 · v${dupVersion}`;
+    if (!r.groups.length) {
+      $("duplist").innerHTML = "<div class='msg'>沒有符合條件的重複組（需已跑過 L0／分組）。</div>";
+      $("dupmsg").textContent = "";
+      return;
+    }
+    $("duplist").innerHTML = r.groups.map((g) => {
+      const risk = (g.kind === "exact" || (g.kinds || []).includes("exact") && !(g.kinds || []).includes("near"))
+        ? `<span class="badge exact">完全相同</span>`
+        : g.kind === "mixed"
+          ? `<span class="badge exact">完全相同</span> <span class="badge near">近似</span>`
+          : `<span class="badge near">近似</span>`;
+      const live = g.has_live_pair ? `<span class="badge live">Live 配對提示</span>` : "";
+      const members = (g.members || []).map((m) => {
+        const cls = m.dup_action === "delete" ? "dup-del" : m.dup_action === "keep" || m.suggested_keep ? "dup-keep" : "";
+        const checked = m.dup_action === "delete" ? "checked" : "";
+        const liveM = m.has_live_pair ? `<span class="badge live">Live</span> ` : "";
+        const res = (m.width && m.height) ? `${m.width}×${m.height}` : "";
+        return `<div class="ph ${cls}" data-mid="${m.id}">
+          <img src="/api/thumb/${m.id}" loading="lazy" data-big="${m.id}" onerror="this.style.opacity=.2">
+          <div class="dup-actions">
+            <label><input type="checkbox" data-del="${m.id}" ${checked}> 待刪</label>
+            ${m.suggested_keep ? "<b>建議保留</b> " : ""}
+            <span class="badge media">${esc(m.badge || "")}</span>
+            ${m.member_kind === "exact" ? '<span class="badge exact">完全相同</span>' : m.member_kind === "near" ? '<span class="badge near">近似</span>' : ""}
+            ${liveM}<br>
+            本機 ${fmtLocal(m)} · AI ${m.vlm_score != null ? m.vlm_score.toFixed(1) : "-"}
+            ${res ? " · " + res : ""} · ${fmtBytes(m.size)}<br>
+            <span class="path" title="${esc(m.path)}">${esc((m.path || "").split(/[/\\\\]/).pop())}</span>
+            ${m.fp_short ? `<br><code>${esc(m.fp_short)}</code>` : ""}
+          </div></div>`;
+      }).join("");
+      return `<div class="dup-group" data-grp="${g.grp}">
+        <h3>${risk} <span class="badge media">${esc(g.media)}</span> ${live}
+          <span>${g.size} 檔 · ${fmtBytes(g.total_bytes)}</span>
+          <span class="path">grp=${g.grp}</span></h3>
+        <div class="grid">${members}</div>
+      </div>`;
+    }).join("");
+    $("duplist").querySelectorAll("img[data-big]").forEach((im) => {
+      im.onclick = () => { $("bigimg").src = im.src; $("big").style.display = "flex"; };
+    });
+    $("duplist").querySelectorAll("input[data-del]").forEach((cb) => {
+      cb.onchange = () => toggleDupDelete(+cb.dataset.del, cb.checked, cb);
+    });
+    $("dupmsg").textContent = r.truncated ? "列表已截斷，請縮小篩選。" : "";
+  } catch (e) {
+    $("dupmsg").textContent = e.message;
+  }
+}
+async function toggleDupDelete(id, wantDelete, cb) {
+  try {
+    const action = wantDelete ? "delete" : "keep";
+    const r = await post(`/api/batches/${selBatch}/duplicates/selection`, {
+      items: [{ id, action }],
+    });
+    dupVersion = r.dup_selection_version;
+    await loadFindDup();
+  } catch (e) {
+    if (cb) cb.checked = !wantDelete;
+    alert(e.message);
+  }
+}
+$("finddup").onclick = () => openFindDup();
+$("dupreload").onclick = () => loadFindDup();
+$("dupkind").onchange = () => loadFindDup();
+$("dupmedia").onchange = () => loadFindDup();
+$("dupapplyl0").onclick = async () => {
+  try {
+    const r = await post(`/api/batches/${selBatch}/duplicates/selection/apply-l0-defaults`);
+    $("dupmsg").textContent = `已套用 L0 預設：${r.groups_updated || 0} 組、${r.rows_updated || 0} 列 · v${r.dup_selection_version}`;
+    await loadFindDup();
+  } catch (e) { alert(e.message); }
+};
+$("dupclear").onclick = async () => {
+  try {
+    const r = await post(`/api/batches/${selBatch}/duplicates/selection/clear`, { clear_all: false });
+    $("dupmsg").textContent = `已清除待刪標記 ${r.cleared || 0} · v${r.dup_selection_version}`;
+    await loadFindDup();
+  } catch (e) { alert(e.message); }
+};
 
 // ---------- 檔案指紋快取 ----------
 const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString() : "-");

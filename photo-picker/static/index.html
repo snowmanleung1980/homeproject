@@ -34,9 +34,20 @@
   .ph.keep{outline:3px solid #16a34a}
   .ph.drop{opacity:.5}
   .badge{background:#fef3c7;color:#92400e;border-radius:8px;padding:0 6px;cursor:pointer}
+  .badge.exact{background:#dcfce7;color:#166534}
+  .badge.near{background:#fef3c7;color:#92400e}
+  .badge.media{background:#e0e7ff;color:#3730a3}
+  .badge.live{background:#fce7f3;color:#9d174d}
   .msg{color:#b45309;font-size:13px;min-height:18px}
   #big{position:fixed;inset:0;background:#000d;display:none;align-items:center;justify-content:center;z-index:9}
   #big img{max-width:95vw;max-height:95vh}
+  #duppanel{position:fixed;inset:0;background:#000b;display:none;z-index:8;overflow:auto}
+  #duppanel .card{max-width:1100px;margin:24px auto}
+  .dup-group{border:1px solid #e5e7eb;border-radius:8px;padding:10px;margin:10px 0;background:#fafafa}
+  .dup-group h3{margin:0 0 8px;font-size:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .ph.dup-del{outline:3px solid #dc2626;opacity:.7}
+  .ph.dup-keep{outline:3px solid #16a34a}
+  .dup-actions label{font-size:12px;cursor:pointer}
 </style>
 </head>
 <body>
@@ -96,6 +107,7 @@
       <button class="gray" id="regroup">重新分組</button>
       <button class="green" id="export">匯出到 output</button>
       <button class="gray" id="openout">開啟 output</button>
+      <button class="gray" id="finddup">找重複</button>
     </div>
     <div class="msg" id="exportmsg"></div>
     <div class="grid" id="grid"></div>
@@ -106,6 +118,34 @@
 <div id="grp" style="position:fixed;inset:0;background:#000b;display:none;z-index:8;overflow:auto" onclick="if(event.target===this)this.style.display='none'">
   <div class="card" style="max-width:1000px;margin:30px auto"><h2>同一組的相似照片 <button class="gray" onclick="document.getElementById('grp').style.display='none'">關閉</button></h2>
   <div class="msg">綠框 = 目前保留, 灰色 = 被剔除。點「★必選」可改留這張。</div><div class="grid" id="grpgrid"></div></div>
+</div>
+<div id="duppanel" onclick="if(event.target===this)this.style.display='none'">
+  <div class="card">
+    <h2>找重複 <span id="duptitle"></span>
+      <button class="gray" onclick="document.getElementById('duppanel').style.display='none'">關閉</button>
+    </h2>
+    <div class="msg">複用既有 L0／近似分組。近似組不預選刪除；完全相同可用「套用 L0 預設保留」。實際刪除／隔離屬後續階段。</div>
+    <div class="row">
+      種類
+      <select id="dupkind">
+        <option value="all">全部</option>
+        <option value="exact">完全相同</option>
+        <option value="near">近似</option>
+      </select>
+      媒體
+      <select id="dupmedia">
+        <option value="all">全部</option>
+        <option value="photo">照片</option>
+        <option value="video">影片</option>
+      </select>
+      <button class="gray" id="dupreload">重新載入</button>
+      <button id="dupapplyl0">套用 L0 預設保留</button>
+      <button class="gray" id="dupclear">清除待刪標記</button>
+      <button class="gray" id="dupdryrun" disabled title="Phase B">預覽刪除（尚未開放）</button>
+    </div>
+    <div class="msg" id="dupmsg"></div>
+    <div id="duplist"></div>
+  </div>
 </div>
 <script src="/static/app.js"></script>
 </body>

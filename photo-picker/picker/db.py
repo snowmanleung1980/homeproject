@@ -110,9 +110,16 @@ def init_db(path: str, cfg: dict | None = None) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_fp ON photos(fp)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_batch_fp ON photos(batch_id, fp)")
         bcols = {r["name"] for r in conn.execute("PRAGMA table_info(batches)")}
-        for col, typ in (("sim", "REAL"), ("keep_n", "INTEGER")):
+        for col, typ in (("sim", "REAL"), ("keep_n", "INTEGER"),
+                         ("dup_selection_version", "INTEGER NOT NULL DEFAULT 0")):
             if col not in bcols:
                 conn.execute(f"ALTER TABLE batches ADD COLUMN {col} {typ}")
+        # Find-dup Phase A: selection + quarantine stamp (Exporter filter later in B)
+        pcols = {r["name"] for r in conn.execute("PRAGMA table_info(photos)")}
+        for col, typ in (("dup_action", "TEXT"), ("quarantined_at", "TEXT")):
+            if col not in pcols:
+                conn.execute(f"ALTER TABLE photos ADD COLUMN {col} {typ}")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_quarantined ON photos(quarantined_at)")
         # Phase A: file_cache VLM cache key = fp + vlm_model + vlm_prompt_hash
         fcols = {r["name"] for r in conn.execute("PRAGMA table_info(file_cache)")}
         for col, typ in (("vlm_model", "TEXT"), ("vlm_prompt_hash", "TEXT")):
