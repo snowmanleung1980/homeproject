@@ -28,6 +28,9 @@ class Exporter:
         try:
             b = conn.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
             a_ids, b_ids = dbm.compute_sets(conn, bid)
+            # Phase B: never export quarantined rows
+            a_ids = self._filter_active(conn, a_ids)
+            b_ids = self._filter_active(conn, b_ids)
             safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in b["name"]).strip() or f"batch{bid}"
             root = os.path.join(self.cfg["output_dir"], safe)
             self.state["folder"] = root
@@ -42,6 +45,17 @@ class Exporter:
             self.state["active"] = False
             conn.close()
 
+    @staticmethod
+    def _filter_active(conn, ids: list[int]) -> list[int]:
+        out = []
+        for pid in ids:
+            row = conn.execute(
+                "SELECT quarantined_at FROM photos WHERE id=?", (pid,)
+            ).fetchone()
+            if row and row["quarantined_at"] is None:
+                out.append(pid)
+        return out
+
     def _export_set(self, conn, root: str, sub: str, ids: list[int]):
         dest = os.path.join(root, sub)
         os.makedirs(dest, exist_ok=True)
@@ -49,7 +63,11 @@ class Exporter:
             w = csv.writer(cf)
             w.writerow(["序號", "輸出檔名", "原始路徑", "拍攝時間", "AI分", "本機分", "CLIP美學", "AI說明"])
             for seq, pid in enumerate(ids, 1):
-                p = conn.execute("SELECT * FROM photos WHERE id=?", (pid,)).fetchone()
+                p = conn.execute(
+                    "SELECT * FROM photos WHERE id=? AND quarantined_at IS NULL", (pid,)
+                ).fetchone()
+                if not p:
+                    continue
                 d = datetime.fromtimestamp(p["ts"] or p["mtime"] or 0).strftime("%Y%m%d_%H%M%S")
                 name = f"{d}_{seq:04d}_{os.path.basename(p['path'])}"
                 target = os.path.join(dest, name)

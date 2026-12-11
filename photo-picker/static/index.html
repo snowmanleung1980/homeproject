@@ -48,6 +48,7 @@
   .ph.dup-del{outline:3px solid #dc2626;opacity:.7}
   .ph.dup-keep{outline:3px solid #16a34a}
   .dup-actions label{font-size:12px;cursor:pointer}
+  #dupdelmodal{position:fixed;inset:0;background:#000b;display:none;z-index:10;overflow:auto}
 </style>
 </head>
 <body>
@@ -124,7 +125,7 @@
     <h2>找重複 <span id="duptitle"></span>
       <button class="gray" onclick="document.getElementById('duppanel').style.display='none'">關閉</button>
     </h2>
-    <div class="msg">複用既有 L0／近似分組。近似組不預選刪除；完全相同可用「套用 L0 預設保留」。實際刪除／隔離屬後續階段。</div>
+    <div class="msg">複用既有 L0／近似分組。近似組不預選刪除；完全相同可用「套用 L0 預設保留」。預覽刪除後才會隔離（預設不永久刪）。有 Live 配對時刪除不會連動另一媒體。</div>
     <div class="row">
       種類
       <select id="dupkind">
@@ -141,10 +142,27 @@
       <button class="gray" id="dupreload">重新載入</button>
       <button id="dupapplyl0">套用 L0 預設保留</button>
       <button class="gray" id="dupclear">清除待刪標記</button>
-      <button class="gray" id="dupdryrun" disabled title="Phase B">預覽刪除（尚未開放）</button>
+      <button class="red" id="dupdryrun">預覽刪除</button>
     </div>
     <div class="msg" id="dupmsg"></div>
     <div id="duplist"></div>
+  </div>
+</div>
+<div id="dupdelmodal" onclick="if(event.target===this)this.style.display='none'">
+  <div class="card" style="max-width:720px;margin:40px auto">
+    <h2>預覽刪除／隔離 <button class="gray" onclick="document.getElementById('dupdelmodal').style.display='none'">關閉</button></h2>
+    <div class="msg" id="dupdelsummary"></div>
+    <div id="dupdelwarn" class="msg"></div>
+    <div style="max-height:280px;overflow:auto;font-size:12px;border:1px solid #eee;padding:8px;margin:8px 0" id="dupdelpaths"></div>
+    <label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0">
+      <input type="checkbox" id="dupdelconfirm">
+      <span>我已核對路徑與數量，確認依目前模式執行隔離（可用 Undo 還原隔離檔；非永久刪除除非設定允許）。</span>
+    </label>
+    <div class="row">
+      <button class="red" id="dupdelcommit" disabled>確認執行</button>
+      <button class="gray" onclick="document.getElementById('dupdelmodal').style.display='none'">取消</button>
+    </div>
+    <div class="msg" id="dupdelmsg"></div>
   </div>
 </div>
 <script src="/static/app.js"></script>

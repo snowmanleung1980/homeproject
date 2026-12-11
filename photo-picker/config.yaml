@@ -70,6 +70,17 @@ lmstudio:
   timeout: 240
   retry_wait: 30
 
+# 找重複安全刪除／隔離 (Phase B)。預設不永久刪 NAS。
+delete:
+  mode: same_share_quarantine   # same_share_quarantine | local_quarantine | script_only
+  quarantine_dir: ""            # same_share 預設 <share_root>/.photo_picker_quarantine；local 預設 data/quarantine
+  allow_permanent: false
+  allow_near_dup_delete: false  # v1 預設僅 exact；近重可勾但不預選
+  require_keep_one: true
+  verify_full_hash: true        # dry-run／commit 對 exact 刪除候選補算全檔 blake2b
+  free_space_buffer_ratio: 1.1  # 跨碟 copy 可用空間安全係數
+  undo_days: 14
+
 server:
   host: 127.0.0.1
   port: 8000
