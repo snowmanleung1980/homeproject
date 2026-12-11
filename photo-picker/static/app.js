@@ -296,6 +296,62 @@ $("dupclear").onclick = async () => {
   } catch (e) { alert(e.message); }
 };
 
+let dupDry = null;
+$("dupdryrun").onclick = async () => {
+  if (!selBatch) return;
+  $("dupdelmsg").textContent = "預覽計算中…";
+  $("dupdelmodal").style.display = "block";
+  $("dupdelconfirm").checked = false;
+  $("dupdelcommit").disabled = true;
+  try {
+    const r = await post(`/api/batches/${selBatch}/duplicates/delete/dry-run`, {});
+    dupDry = r;
+    dupVersion = r.dup_selection_version || dupVersion;
+    const probe = r.write_probe || {};
+    const free = r.free_space || {};
+    $("dupdelsummary").innerHTML =
+      `模式 <b>${esc(r.mode)}</b> · 選取 v${r.dup_selection_version}<br>` +
+      `將處理 <b>${r.file_count}</b> 個檔（含 sidecar／XMP）· ${fmtBytes(r.total_bytes)}<br>` +
+      `隔離目錄：<span class="path">${esc(r.quarantine_dir)}</span><br>` +
+      `寫入探測：${probe.skipped ? "略過" : (probe.ok ? "通過" : "失敗 — " + esc(probe.error || ""))}<br>` +
+      `跨卷空間：${free.skipped ? "略過（同卷）" : (free.ok ? "充足" : "不足")}` +
+      (r.aborted_groups ? `<br>已中止 ${r.aborted_groups} 組（全檔 hash 不符等）` : "");
+    const warns = (r.warnings || []).map((w) => esc(w.message || w.code)).join("<br>");
+    $("dupdelwarn").innerHTML = warns || "";
+    $("dupdelpaths").innerHTML = (r.paths || []).slice(0, 200).map((p) =>
+      `<div>${esc(p.role)} · ${fmtBytes(p.file_size)} · <span class="path">${esc(p.src_path)}</span></div>`
+    ).join("") || "(無路徑)";
+    $("dupdelmsg").textContent = r.can_commit ? "請勾選確認後執行。" : "目前無法執行（見警告／探測結果）。";
+    $("dupdelconfirm").onchange = () => {
+      $("dupdelcommit").disabled = !($("dupdelconfirm").checked && r.can_commit && r.confirm_token);
+    };
+  } catch (e) {
+    dupDry = null;
+    $("dupdelsummary").textContent = "";
+    $("dupdelwarn").textContent = "";
+    $("dupdelpaths").textContent = "";
+    $("dupdelmsg").textContent = e.message;
+  }
+};
+$("dupdelcommit").onclick = async () => {
+  if (!dupDry || !dupDry.confirm_token || !$("dupdelconfirm").checked) return;
+  $("dupdelcommit").disabled = true;
+  $("dupdelmsg").textContent = "提交中…";
+  try {
+    await post(`/api/batches/${selBatch}/duplicates/delete/commit`, {
+      confirm_token: dupDry.confirm_token,
+      mode: dupDry.mode,
+      quarantine_dir: dupDry.quarantine_dir,
+    });
+    $("dupdelmsg").textContent = "已開始隔離工作，可在快取區查看進度。";
+    pollStatus();
+    setTimeout(() => loadFindDup(), 1500);
+  } catch (e) {
+    $("dupdelmsg").textContent = e.message;
+    $("dupdelcommit").disabled = false;
+  }
+};
+
 // ---------- 檔案指紋快取 ----------
 const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString() : "-");
 async function refreshCache() {

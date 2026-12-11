@@ -70,6 +70,24 @@ CREATE TABLE IF NOT EXISTS file_cache (
 );
 CREATE TABLE IF NOT EXISTS index_roots (path TEXT PRIMARY KEY, last_scan REAL, last_count INTEGER);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS delete_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    batch_id INTEGER NOT NULL,
+    photo_id INTEGER NOT NULL,
+    dup_kind TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    src_path TEXT NOT NULL,
+    quarantine_path TEXT,
+    file_size INTEGER NOT NULL,
+    full_hash TEXT,
+    action_status TEXT NOT NULL,
+    error_msg TEXT,
+    created_at TEXT NOT NULL,
+    restored_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_delete_audit_batch ON delete_audit(batch_id, action_status);
+CREATE INDEX IF NOT EXISTS idx_delete_audit_photo ON delete_audit(photo_id);
 """
 
 
@@ -114,12 +132,37 @@ def init_db(path: str, cfg: dict | None = None) -> None:
                          ("dup_selection_version", "INTEGER NOT NULL DEFAULT 0")):
             if col not in bcols:
                 conn.execute(f"ALTER TABLE batches ADD COLUMN {col} {typ}")
-        # Find-dup Phase A: selection + quarantine stamp (Exporter filter later in B)
+        # Find-dup Phase A/B: selection + quarantine stamp
         pcols = {r["name"] for r in conn.execute("PRAGMA table_info(photos)")}
         for col, typ in (("dup_action", "TEXT"), ("quarantined_at", "TEXT")):
             if col not in pcols:
                 conn.execute(f"ALTER TABLE photos ADD COLUMN {col} {typ}")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_photos_quarantined ON photos(quarantined_at)")
+        # Phase B: delete_audit (entity-file granularity) — also in SCHEMA for new DBs
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS delete_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL,
+                batch_id INTEGER NOT NULL,
+                photo_id INTEGER NOT NULL,
+                dup_kind TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                src_path TEXT NOT NULL,
+                quarantine_path TEXT,
+                file_size INTEGER NOT NULL,
+                full_hash TEXT,
+                action_status TEXT NOT NULL,
+                error_msg TEXT,
+                created_at TEXT NOT NULL,
+                restored_at TEXT
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_delete_audit_batch ON delete_audit(batch_id, action_status)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_delete_audit_photo ON delete_audit(photo_id)"
+        )
         # Phase A: file_cache VLM cache key = fp + vlm_model + vlm_prompt_hash
         fcols = {r["name"] for r in conn.execute("PRAGMA table_info(file_cache)")}
         for col, typ in (("vlm_model", "TEXT"), ("vlm_prompt_hash", "TEXT")):
@@ -176,12 +219,16 @@ def final_score(vlm: float, local: float) -> float:
 
 
 def compute_sets(db: sqlite3.Connection, bid: int):
-    """回傳 (A_ids, B_ids), 皆依分數由高到低。可隨時重算, 不需重跑評分。"""
+    """回傳 (A_ids, B_ids), 皆依分數由高到低。可隨時重算, 不需重跑評分。
+    Phase B: 永遠略過 quarantined_at IS NOT NULL。"""
     b = db.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
-    total = db.execute("SELECT COUNT(*) FROM photos WHERE batch_id=? AND status!='error'", (bid,)).fetchone()[0]
+    total = db.execute(
+        "SELECT COUNT(*) FROM photos WHERE batch_id=? AND status!='error' AND quarantined_at IS NULL",
+        (bid,),
+    ).fetchone()[0]
     rows = db.execute(
         """SELECT id, local_score, vlm_score, manual FROM photos
-           WHERE batch_id=? AND manual!=-1 AND
+           WHERE batch_id=? AND manual!=-1 AND quarantined_at IS NULL AND
                  ((cand=1 AND dup_of IS NULL AND reject_reason IS NULL) OR manual=1)""",
         (bid,),
     ).fetchall()

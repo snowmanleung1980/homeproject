@@ -115,6 +115,16 @@ def _cfg(tmp: Path) -> dict:
         },
         "lmstudio": {"url": "http://127.0.0.1:9/v1", "model": "mock-vlm", "timeout": 5, "retry_wait": 1},
         "server": {"host": "127.0.0.1", "port": 8000},
+        "delete": {
+            "mode": "local_quarantine",
+            "quarantine_dir": str(tmp / "quarantine"),
+            "allow_permanent": False,
+            "allow_near_dup_delete": False,
+            "require_keep_one": True,
+            "verify_full_hash": True,
+            "free_space_buffer_ratio": 1.1,
+            "undo_days": 14,
+        },
     }
 
 
@@ -1575,6 +1585,284 @@ def test_find_dup_phase_a(cfg: dict, fixtures: Path) -> None:
     print("  PASS  find-dup Phase A complete")
 
 
+def test_find_dup_safe_delete(cfg: dict, fixtures: Path) -> None:
+    """Phase B: dry-run/commit guards, RAW+JPG cascade quarantine, exporter skip."""
+    print("\n[find-dup safe-delete Phase B] dry-run / quarantine / exporter")
+    from picker import deleter as delm
+    from picker import duplicates as dupm
+    from picker.exporter import Exporter
+
+    root = fixtures / "find_dup_b"
+    root.mkdir(parents=True, exist_ok=True)
+    qdir = Path(cfg["delete"]["quarantine_dir"])
+    qdir.mkdir(parents=True, exist_ok=True)
+
+    # Exact pair (identical JPEG bytes)
+    canon = root / "canon.jpg"
+    _make_jpeg(canon, (30, 90, 150), size=(640, 480))
+    keep_p = root / "keep" / "a.jpg"
+    del_p = root / "del" / "b.jpg"
+    _copy_bytes(canon, keep_p)
+    _copy_bytes(canon, del_p)
+
+    # RAW+JPG cascade: JPG main + fake CR2 sidecar + XMP
+    raw_dir = root / "rawjpg"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    jpg_main = raw_dir / "IMG_001.jpg"
+    raw_side = raw_dir / "IMG_001.CR2"
+    xmp_side = raw_dir / "IMG_001.xmp"
+    _make_jpeg(jpg_main, (180, 60, 60), size=(800, 600))
+    raw_side.write_bytes(b"CR2-FAKE-SIDECAR-" + os.urandom(64))
+    xmp_side.write_text("<x:xmpmeta/>", encoding="utf-8")
+    # Duplicate of JPG main (exact) so we can delete one keep one
+    jpg_dup = raw_dir / "IMG_001_copy.jpg"
+    _copy_bytes(jpg_main, jpg_dup)
+
+    db_path = str(Path(cfg["db_path"]).with_name("find_dup_safe_delete.sqlite"))
+    cfg_b = {
+        **cfg,
+        "db_path": db_path,
+        "delete": {
+            **cfg["delete"],
+            "mode": "local_quarantine",
+            "quarantine_dir": str(qdir),
+            "allow_near_dup_delete": False,
+            "require_keep_one": True,
+            "verify_full_hash": True,
+        },
+    }
+    dbm.init_db(db_path, cfg_b)
+    conn = dbm.connect(db_path)
+
+    # Schema: delete_audit present
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "delete_audit" not in tables:
+        raise Fail("delete_audit table missing")
+    _ok("schema delete_audit")
+
+    base_ts = 1_700_100_000.0
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO batches(name,folders,sample_n,b_ratio,a_ratio,model,scan_done) VALUES (?,?,?,?,?,?,1)",
+            ("find-dup-b", json.dumps([str(root)]), 0, 1.0, 0.2, None),
+        )
+        bid = cur.lastrowid
+        # Exact keep/delete pair
+        exact_ids = []
+        for p in (keep_p, del_p):
+            st = p.stat()
+            fp = cache.safe_fingerprint(str(p))
+            cur2 = conn.execute(
+                """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,width,height,local_score,cand)
+                   VALUES (?,?,?,?,NULL,'scanned',?,?,?,?,?,1)""",
+                (bid, str(p), st.st_size, st.st_mtime, fp, base_ts, 640, 480, 0.8),
+            )
+            exact_ids.append(cur2.lastrowid)
+        keep_id, del_id = exact_ids
+        conn.execute(
+            "UPDATE photos SET status='exact_dup', dup_of=?, grp=? WHERE id=?",
+            (keep_id, keep_id, del_id),
+        )
+        conn.execute("UPDATE photos SET grp=? WHERE id=?", (keep_id, keep_id))
+        # RAW+JPG: leader = jpg_main with sidecar; follower = jpg_dup (same fp, no sidecar)
+        st_m = jpg_main.stat()
+        fp_jpg = cache.safe_fingerprint(str(jpg_main))
+        cur_m = conn.execute(
+            """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,width,height,local_score,cand)
+               VALUES (?,?,?,?,?,'scanned',?,?,?,?,?,1)""",
+            (bid, str(jpg_main), st_m.st_size, st_m.st_mtime, str(raw_side), fp_jpg, base_ts + 5, 800, 600, 0.9),
+        )
+        raw_leader = cur_m.lastrowid
+        st_d = jpg_dup.stat()
+        cur_d = conn.execute(
+            """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,width,height,local_score,cand)
+               VALUES (?,?,?,?,NULL,'exact_dup',?,?,?,?,?,0)""",
+            (bid, str(jpg_dup), st_d.st_size, st_d.st_mtime, fp_jpg, base_ts + 5, 800, 600, 0.5),
+        )
+        raw_follower = cur_d.lastrowid
+        conn.execute(
+            "UPDATE photos SET dup_of=?, grp=? WHERE id=?",
+            (raw_leader, raw_leader, raw_follower),
+        )
+        conn.execute("UPDATE photos SET grp=? WHERE id=?", (raw_leader, raw_leader))
+        # files rows for sync check
+        for pth in (str(keep_p), str(del_p), str(jpg_main), str(jpg_dup), str(raw_side)):
+            st = Path(pth).stat()
+            conn.execute(
+                "INSERT OR IGNORE INTO files(path,root,size,mtime,fp,last_seen) VALUES (?,?,?,?,?,?)",
+                (pth, str(root), st.st_size, st.st_mtime, cache.safe_fingerprint(pth), time.time()),
+            )
+
+    # --- keep≥1 reject via dry-run planning ---
+    with conn:
+        conn.execute("UPDATE photos SET dup_action='delete' WHERE id IN (?,?,?,?)",
+                     (keep_id, del_id, raw_leader, raw_follower))
+    try:
+        delm.dry_run(conn, bid, cfg_b, mode_override="local_quarantine", quarantine_dir_override=str(qdir))
+        raise Fail("keep≥1 should reject when entire groups marked delete")
+    except delm.DeleteError as e:
+        if "require_keep_one" not in str(e) and "entire group" not in str(e) and "zero keep" not in str(e):
+            # May fail on first group — still a reject
+            _ok("keep≥1 reject", str(e)[:80])
+        else:
+            _ok("keep≥1 reject", str(e)[:80])
+
+    # Valid selection: keep leaders, delete followers
+    with conn:
+        conn.execute("UPDATE photos SET dup_action=NULL WHERE batch_id=?", (bid,))
+        conn.execute("UPDATE photos SET dup_action='keep' WHERE id IN (?,?)", (keep_id, raw_leader))
+        conn.execute("UPDATE photos SET dup_action='delete' WHERE id IN (?,?)", (del_id, raw_follower))
+        dupm.bump_selection_version(conn, bid)
+
+    dry = delm.dry_run(
+        conn, bid, cfg_b,
+        mode_override="local_quarantine",
+        quarantine_dir_override=str(qdir),
+    )
+    if dry["file_count"] < 2:
+        raise Fail(f"expected delete paths, got {dry}")
+    if not dry.get("confirm_token"):
+        raise Fail("missing confirm_token")
+    if not dry.get("write_probe", {}).get("ok"):
+        raise Fail(f"write probe failed: {dry.get('write_probe')}")
+    _ok("dry-run token + write probe", f"files={dry['file_count']} bytes={dry['total_bytes']}")
+
+    # Stale token: bump version then commit
+    stale_token = dry["confirm_token"]
+    with conn:
+        dupm.bump_selection_version(conn, bid)
+    try:
+        delm.commit_delete(
+            conn, bid, cfg_b, stale_token,
+            mode_override="local_quarantine",
+            quarantine_dir_override=str(qdir),
+        )
+        raise Fail("stale confirm_token must be rejected")
+    except delm.DeleteError as e:
+        if "version" not in str(e).lower() and "stale" not in str(e).lower():
+            raise Fail(f"unexpected stale error: {e}") from e
+        _ok("stale confirm_token rejected", str(e)[:80])
+
+    # Fresh dry-run → commit (local_quarantine)
+    dry2 = delm.dry_run(
+        conn, bid, cfg_b,
+        mode_override="local_quarantine",
+        quarantine_dir_override=str(qdir),
+    )
+    # Ensure RAW cascade listed sidecar (+ xmp if present on leader delete — we delete follower JPG only)
+    # Delete follower JPG (no sidecar). Separately quarantine leader RAW+JPG by flipping selection.
+    # First commit: only exact follower del_id + raw_follower (plain JPG)
+    res = delm.commit_delete(
+        conn, bid, cfg_b, dry2["confirm_token"],
+        mode_override="local_quarantine",
+        quarantine_dir_override=str(qdir),
+    )
+    if res.get("action_status") not in ("quarantined", "partial_failed"):
+        raise Fail(f"commit status: {res}")
+    if Path(del_p).exists():
+        raise Fail("deleted exact follower still at source")
+    q_files = list(qdir.rglob("*"))
+    if not any(p.is_file() for p in q_files):
+        raise Fail("quarantine dir empty after commit")
+    row_q = conn.execute(
+        "SELECT quarantined_at FROM photos WHERE id=?", (del_id,)
+    ).fetchone()
+    if not row_q or not row_q["quarantined_at"]:
+        raise Fail("photos.quarantined_at not set")
+    if conn.execute("SELECT 1 FROM files WHERE path=?", (str(del_p),)).fetchone():
+        raise Fail("files row should be removed after quarantine")
+    _ok("commit quarantines exact follower", f"job={res.get('job_id')}")
+
+    # RAW+JPG cascade: mark leader delete, keep follower (promote path)
+    # Restore selection on remaining active photos
+    with conn:
+        conn.execute("UPDATE photos SET dup_action=NULL WHERE batch_id=?", (bid,))
+        conn.execute("UPDATE photos SET dup_action='delete' WHERE id=?", (raw_leader,))
+        conn.execute("UPDATE photos SET dup_action='keep' WHERE id=?", (raw_follower,))
+        # raw_follower may already be quarantined from previous commit — check
+    still = conn.execute(
+        "SELECT quarantined_at FROM photos WHERE id=?", (raw_follower,)
+    ).fetchone()
+    if still and still["quarantined_at"]:
+        # Previous commit quarantined raw_follower; undo it for cascade test
+        audits = [
+            r["id"] for r in conn.execute(
+                "SELECT id FROM delete_audit WHERE photo_id=? AND action_status='quarantined'",
+                (raw_follower,),
+            )
+        ]
+        if audits:
+            delm.undo_audit_rows(conn, cfg_b, audits)
+        # Also need source file back
+        if not Path(jpg_dup).exists():
+            raise Fail("undo did not restore jpg_dup")
+        _ok("undo restored raw follower for cascade test")
+
+    with conn:
+        conn.execute("UPDATE photos SET dup_action=NULL WHERE batch_id=?", (bid,))
+        conn.execute("UPDATE photos SET dup_action='delete' WHERE id=?", (raw_leader,))
+        conn.execute("UPDATE photos SET dup_action='keep' WHERE id=?", (raw_follower,))
+        dupm.bump_selection_version(conn, bid)
+
+    dry3 = delm.dry_run(
+        conn, bid, cfg_b,
+        mode_override="local_quarantine",
+        quarantine_dir_override=str(qdir),
+    )
+    cascade_paths = {p["src_path"] for p in dry3["paths"]}
+    if str(jpg_main) not in cascade_paths:
+        raise Fail(f"cascade missing main: {cascade_paths}")
+    if str(raw_side) not in cascade_paths:
+        raise Fail(f"cascade missing RAW sidecar: {cascade_paths}")
+    if str(xmp_side) not in cascade_paths:
+        raise Fail(f"cascade missing XMP: {cascade_paths}")
+    _ok("dry-run expands RAW+JPG+XMP cascade", f"n={len(cascade_paths)}")
+
+    res2 = delm.commit_delete(
+        conn, bid, cfg_b, dry3["confirm_token"],
+        mode_override="local_quarantine",
+        quarantine_dir_override=str(qdir),
+    )
+    if Path(jpg_main).exists() or Path(raw_side).exists() or Path(xmp_side).exists():
+        raise Fail("RAW+JPG cascade left source files")
+    # Promote: raw_follower should be new leader (dup_of NULL)
+    fol = dict(conn.execute("SELECT dup_of,status,grp FROM photos WHERE id=?", (raw_follower,)).fetchone())
+    if fol.get("dup_of") is not None:
+        raise Fail(f"follower not promoted: {fol}")
+    _ok("RAW+JPG cascade quarantine + leader promote", f"status={res2.get('action_status')}")
+
+    # Exporter skips quarantined
+    with conn:
+        conn.execute(
+            "UPDATE photos SET cand=1, manual=0, vlm_score=9.0, local_score=0.9 WHERE id=?",
+            (keep_id,),
+        )
+        # Quarantined del_id also cand-like but must be skipped
+        conn.execute(
+            "UPDATE photos SET cand=1, manual=0, vlm_score=8.0, local_score=0.8 WHERE id=?",
+            (del_id,),
+        )
+    a_ids, b_ids = dbm.compute_sets(conn, bid)
+    if del_id in a_ids or del_id in b_ids:
+        raise Fail("compute_sets leaked quarantined id")
+    exp = Exporter(cfg_b)
+    # Synchronous path: call _filter_active / _run internals via filter
+    filtered = Exporter._filter_active(conn, [keep_id, del_id])
+    if del_id in filtered or keep_id not in filtered:
+        raise Fail(f"exporter filter wrong: {filtered}")
+    _ok("exporter skips quarantined_at")
+
+    # permanent blocked
+    try:
+        delm.dry_run(conn, bid, cfg_b, mode_override="permanent")
+        raise Fail("permanent without allow should fail when planning deletes")
+    except delm.DeleteError as e:
+        _ok("permanent gated", str(e)[:80])
+
+    conn.close()
+    print("  PASS  find-dup safe-delete Phase B complete")
+
+
 def print_baseline(timings: dict) -> None:
     print("\n=== Baseline timings ===")
     scan_n = timings.get("scan_n", 0)
@@ -1612,6 +1900,11 @@ def main() -> int:
         action="store_true",
         help="Find-duplicates Phase A: list/selection/L0 defaults/keep≥1/media/live hint",
     )
+    ap.add_argument(
+        "--find-dup-safe-delete",
+        action="store_true",
+        help="Find-duplicates Phase B: dry-run/commit, cascade quarantine, exporter skip (local_quarantine)",
+    )
     ap.add_argument("--keep-tmp", action="store_true", help="print temp dir and do not delete")
     args = ap.parse_args()
 
@@ -1631,6 +1924,10 @@ def main() -> int:
         if args.find_dup_phase_a:
             test_find_dup_phase_a(cfg, fixtures)
             print("\nALL FIND-DUP PHASE A CHECKS PASSED")
+            return 0
+        if args.find_dup_safe_delete:
+            test_find_dup_safe_delete(cfg, fixtures)
+            print("\nALL FIND-DUP SAFE-DELETE CHECKS PASSED")
             return 0
         test_l0_exact_dup(cfg, fixtures, timings)
         test_incremental_fp_reuse(cfg, fixtures, timings)

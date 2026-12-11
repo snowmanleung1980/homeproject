@@ -15,11 +15,12 @@ from pydantic import BaseModel
 from picker import backup as backupm
 from picker import cachemgr
 from picker import db as dbm
+from picker import deleter as delm
 from picker import duplicates as dupm
 from picker import indexer
 from picker import cache
 from picker.analyze import ensure_thumb
-from picker.config import ROOT, load_config
+from picker.config import ROOT, _DELETE_DEFAULTS, load_config
 from picker.jobs import Job
 from picker.exporter import Exporter
 from picker.grouping import apply_grouping
@@ -245,10 +246,37 @@ class Setting(BaseModel):
     value: str
 
 
+_DELETE_SETTING_KEYS = frozenset(f"delete.{k}" for k in _DELETE_DEFAULTS) | {
+    "delete.mode",
+    "delete.quarantine_dir",
+}
+
+
+@app.get("/api/settings")
+def get_settings():
+    c = conn()
+    try:
+        dcfg = delm.effective_delete_cfg(c, cfg)
+        return {
+            "backup_dir": dbm.get_setting(c, "backup_dir", "") or "",
+            "delete": dcfg,
+        }
+    finally:
+        c.close()
+
+
 @app.post("/api/settings")
 def save_setting(s: Setting):
-    if s.key not in ("backup_dir",):
+    allowed = {"backup_dir"} | _DELETE_SETTING_KEYS
+    if s.key not in allowed and not s.key.startswith("delete."):
         raise HTTPException(400, "不支援的設定")
+    if s.key.startswith("delete.") and s.key not in _DELETE_SETTING_KEYS:
+        # Allow only known delete.* keys
+        raise HTTPException(400, f"不支援的設定: {s.key}")
+    if s.key == "delete.mode" and s.value not in (
+        "same_share_quarantine", "local_quarantine", "script_only", "permanent",
+    ):
+        raise HTTPException(400, "delete.mode 無效")
     c = conn()
     dbm.set_setting(c, s.key, s.value)
     c.close()
@@ -395,6 +423,89 @@ def duplicate_group_detail(bid: int, grp: int, include_quarantined: bool = False
         )
     except dupm.SelectionError as e:
         raise HTTPException(404, str(e)) from e
+    finally:
+        c.close()
+
+
+class DupDeleteBody(BaseModel):
+    confirm_token: str | None = None
+    mode: str | None = None
+    quarantine_dir: str | None = None
+
+
+@app.post("/api/batches/{bid}/duplicates/delete/dry-run")
+def duplicates_delete_dry_run(bid: int, body: DupDeleteBody = DupDeleteBody()):
+    c = conn()
+    try:
+        return delm.dry_run(
+            c, bid, cfg,
+            mode_override=body.mode,
+            quarantine_dir_override=body.quarantine_dir,
+        )
+    except (delm.DeleteError, dupm.SelectionError) as e:
+        raise HTTPException(400, str(e)) from e
+    finally:
+        c.close()
+
+
+@app.post("/api/batches/{bid}/duplicates/delete/commit")
+def duplicates_delete_commit(bid: int, body: DupDeleteBody):
+    if not body.confirm_token:
+        raise HTTPException(400, "confirm_token required")
+    # Job mutex: refuse if index/backup Job busy or this batch Runner active
+    if job.is_active():
+        raise HTTPException(400, "已有索引/備份工作在進行")
+    if runner.is_active() and runner.batch_id == bid:
+        raise HTTPException(400, "批次執行中, 請先停止")
+
+    def _run(j, batch_id: int, token: str, mode, qdir):
+        c2 = dbm.connect(cfg["db_path"])
+        try:
+            j.progress(message="隔離刪除中…")
+            result = delm.commit_delete(
+                c2, batch_id, cfg, token,
+                job=None,  # already holding this Job slot
+                runner=runner,
+                mode_override=mode,
+                quarantine_dir_override=qdir,
+            )
+            j.progress(
+                done=result.get("file_count") or 0,
+                total=result.get("file_count") or 0,
+                message=f"完成: {result.get('action_status')}",
+            )
+            j.state["result"] = result
+        finally:
+            c2.close()
+
+    if not job.start(
+        "隔離刪除",
+        _run,
+        bid,
+        body.confirm_token,
+        body.mode,
+        body.quarantine_dir,
+    ):
+        raise HTTPException(400, "已有索引/備份/刪除工作在進行")
+    return {"ok": True, "job": "隔離刪除"}
+
+
+@app.get("/api/delete/audit")
+def delete_audit_list(batch_id: int | None = None, limit: int = 100):
+    c = conn()
+    try:
+        limit = max(1, min(int(limit or 100), 500))
+        if batch_id is not None:
+            rows = c.execute(
+                """SELECT * FROM delete_audit WHERE batch_id=?
+                   ORDER BY id DESC LIMIT ?""",
+                (batch_id, limit),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM delete_audit ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return {"items": [dict(r) for r in rows]}
     finally:
         c.close()
 
