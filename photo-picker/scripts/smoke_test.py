@@ -1310,6 +1310,271 @@ def test_phase_b_prefix_and_db(cfg: dict, fixtures: Path) -> None:
     _ok("concurrent writers (IMMEDIATE+busy_timeout) ok", f"rows={n}")
 
 
+def test_find_dup_phase_a(cfg: dict, fixtures: Path) -> None:
+    """Phase A find-duplicates: list/selection/L0 defaults/clear/keep≥1/media/live hint."""
+    print("\n[find-dup Phase A] API aggregator + selection guards")
+    import numpy as np
+
+    from picker import duplicates as dupm
+
+    root = fixtures / "find_dup_a"
+    root.mkdir(parents=True, exist_ok=True)
+    # Exact cluster: 3 identical JPEGs (same bytes → same fp)
+    canon = root / "exact_canon.jpg"
+    _make_jpeg(canon, (20, 80, 160), size=(640, 480))
+    p_short = root / "e" / "a.jpg"
+    p_mid = root / "exact_mid.jpg"
+    p_long = root / "zz" / "longer_exact.jpg"
+    for p in (p_short, p_mid, p_long):
+        _copy_bytes(canon, p)
+    # Near cluster: two different JPEGs, same emb → near-dup after grouping
+    near_a = root / "near_hi.jpg"
+    near_b = root / "near_lo.jpg"
+    _make_jpeg(near_a, (200, 40, 40), size=(800, 600))
+    _make_jpeg(near_b, (40, 200, 40), size=(640, 480))
+    # Video near-ish singleton pair in video pool (two copies same avi bytes = exact video)
+    vid_dir = root / "vid"
+    vid_dir.mkdir(parents=True, exist_ok=True)
+    v1 = vid_dir / "clip.avi"
+    v2 = vid_dir / "clip_copy.avi"
+    # Minimal distinct video placeholder bytes (fp by content)
+    payload = b"AVI-SMOKE-" + os.urandom(48)
+    v1.write_bytes(payload)
+    v2.write_bytes(payload)
+    # Live Photo pair: HEIC + MOV same stem/dir, ts within 3s — must NOT share near grp
+    live = root / "live"
+    live.mkdir(parents=True, exist_ok=True)
+    heic = live / "IMG_LIVE.HEIC"
+    mov = live / "IMG_LIVE.MOV"
+    _make_jpeg(heic.with_suffix(".jpg"), (90, 140, 200))
+    _copy_bytes(heic.with_suffix(".jpg"), heic)
+    mov.write_bytes(b"mov-live-" + os.urandom(32))
+
+    db_path = str(Path(cfg["db_path"]).with_name("find_dup_phase_a.sqlite"))
+    cfg_a = {**cfg, "db_path": db_path}
+    dbm.init_db(db_path, cfg_a)
+    # Schema columns present
+    conn = dbm.connect(db_path)
+    bcols = {r["name"] for r in conn.execute("PRAGMA table_info(batches)")}
+    pcols = {r["name"] for r in conn.execute("PRAGMA table_info(photos)")}
+    for need in ("dup_selection_version",):
+        if need not in bcols:
+            raise Fail(f"missing batches.{need}")
+    for need in ("dup_action", "quarantined_at"):
+        if need not in pcols:
+            raise Fail(f"missing photos.{need}")
+    _ok("schema columns", "dup_selection_version/dup_action/quarantined_at")
+
+    emb = np.ones(16, dtype=np.float32)
+    emb /= float(np.linalg.norm(emb))
+    blob = emb.astype(np.float16).tobytes()
+    base_ts = 1_700_000_000.0
+
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO batches(name,folders,sample_n,b_ratio,a_ratio,model,scan_done) VALUES (?,?,?,?,?,?,1)",
+            ("find-dup-a", json.dumps([str(root)]), 0, 1.0, 0.2, None),
+        )
+        bid = cur.lastrowid
+        # Exact photos: leader shortest path; followers exact_dup
+        exact_paths = [p_short, p_mid, p_long]
+        exact_ids = []
+        for i, p in enumerate(exact_paths):
+            st = p.stat()
+            fp = cache.safe_fingerprint(str(p))
+            status = "scanned" if i == 0 else "exact_dup"
+            cur2 = conn.execute(
+                """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,width,height,local_score)
+                   VALUES (?,?,?,?,NULL,?,?,?,?,?,?)""",
+                (bid, str(p), st.st_size, st.st_mtime, status, fp, base_ts, 640, 480, 0.5),
+            )
+            exact_ids.append(cur2.lastrowid)
+        leader_id, f1, f2 = exact_ids
+        conn.execute(
+            "UPDATE photos SET dup_of=?, grp=? WHERE id IN (?,?)",
+            (leader_id, leader_id, f1, f2),
+        )
+        # Near photos (prepped, will group)
+        for p, score in ((near_a, 0.95), (near_b, 0.40)):
+            st = p.stat()
+            conn.execute(
+                """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,tech_score,local_score,
+                   phash,blur,brightness,faces,orig_long,width,height,emb,aesthetic)
+                   VALUES (?,?,?,?,NULL,'prepped',?,?,?,?, 'bbbbbbbbbbbbbbbb', 100, 120, 0, 800, 800, 600, ?, 5.0)""",
+                (bid, str(p), st.st_size, st.st_mtime, cache.safe_fingerprint(str(p)),
+                 base_ts + 10, score, score, blob),
+            )
+        # Video exact pair
+        vid_ids = []
+        for p in (v1, v2):
+            st = p.stat()
+            fp = cache.safe_fingerprint(str(p))
+            cur2 = conn.execute(
+                """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,width,height,local_score)
+                   VALUES (?,?,?,?,NULL,'scanned',?,?,NULL,NULL,0.2)""",
+                (bid, str(p), st.st_size, st.st_mtime, fp, base_ts + 20),
+            )
+            vid_ids.append(cur2.lastrowid)
+        # Mark video L0 manually (shorter path = v1)
+        conn.execute(
+            "UPDATE photos SET status='exact_dup', dup_of=?, grp=? WHERE id=?",
+            (vid_ids[0], vid_ids[0], vid_ids[1]),
+        )
+        # Live HEIC + MOV
+        for p, media_ts in ((heic, base_ts + 100), (mov, base_ts + 101)):
+            st = p.stat()
+            conn.execute(
+                """INSERT INTO photos(batch_id,path,size,mtime,sidecar,status,fp,ts,tech_score,local_score,
+                   phash,blur,brightness,faces,orig_long,width,height,emb,aesthetic)
+                   VALUES (?,?,?,?,NULL,'prepped',?,?,?,?, 'cccccccccccccccc', 100, 120, 0, 1280, 1280, 960, ?, 5.5)""",
+                (bid, str(p), st.st_size, st.st_mtime, cache.safe_fingerprint(str(p)),
+                 media_ts, 0.9, 0.9, blob),
+            )
+
+    # Near-dup grouping for photo near pair + live (pools separate)
+    cfg_pools = {**cfg_a, "dup": {**cfg_a["dup"], "separate_media_pools": True},
+                 "grouping": {**cfg_a["grouping"], "keep": 1, "window_sec": 180}}
+    gres = apply_grouping(conn, bid, cfg_pools)
+    _ok("fixture grouping", f"groups={gres.get('groups')} pools={gres.get('pools')}")
+
+    listed = dupm.list_duplicate_groups(conn, bid, kind="all", media="all", min_size=2, cfg=cfg_a)
+    if listed["count"] < 2:
+        raise Fail(f"expected exact+near groups, got {listed}")
+    kinds_seen = {g["kind"] for g in listed["groups"]} | {
+        k for g in listed["groups"] for k in g.get("kinds", [])
+    }
+    if "exact" not in kinds_seen:
+        raise Fail(f"no exact groups: {listed['groups']}")
+    if "near" not in kinds_seen:
+        raise Fail(f"no near groups: {listed['groups']}")
+    _ok("list exact+near groups", f"count={listed['count']} kinds={sorted(kinds_seen)}")
+
+    exact_only = dupm.list_duplicate_groups(conn, bid, kind="exact", media="photo", min_size=2, cfg=cfg_a)
+    if not exact_only["groups"]:
+        raise Fail("exact+photo filter empty")
+    for g in exact_only["groups"]:
+        if g["media"] == "video":
+            raise Fail(f"photo filter leaked video group: {g}")
+    _ok("media=photo excludes video exact", f"n={exact_only['count']}")
+
+    video_only = dupm.list_duplicate_groups(conn, bid, kind="exact", media="video", min_size=2, cfg=cfg_a)
+    if video_only["count"] < 1:
+        raise Fail(f"expected video exact group: {video_only}")
+    for g in video_only["groups"]:
+        if any(m["media"] != "video" for m in g["members"]):
+            raise Fail(f"video filter leaked photo: {g}")
+    _ok("media=video exact group", f"n={video_only['count']}")
+
+    # Live: HEIC+MOV not same near group; has_live_pair may be true
+    live_rows = {
+        Path(r["path"]).suffix.lower(): dict(r)
+        for r in conn.execute(
+            "SELECT path,dup_of,grp FROM photos WHERE batch_id=? AND path LIKE ?",
+            (bid, str(live) + "%"),
+        )
+    }
+    if live_rows.get(".heic", {}).get("dup_of") is not None or live_rows.get(".mov", {}).get("dup_of") is not None:
+        # With pools, they should not near-dup each other
+        heic_dup = live_rows[".heic"].get("dup_of")
+        mov_dup = live_rows[".mov"].get("dup_of")
+        if heic_dup is not None:
+            lp = conn.execute("SELECT path FROM photos WHERE id=?", (heic_dup,)).fetchone()["path"]
+            if Path(lp).suffix.lower() in {".mov", ".mp4", ".avi"}:
+                raise Fail("HEIC near-duped to video")
+        if mov_dup is not None:
+            lp = conn.execute("SELECT path FROM photos WHERE id=?", (mov_dup,)).fetchone()["path"]
+            if Path(lp).suffix.lower() in {".heic", ".jpg", ".jpeg"}:
+                raise Fail("MOV near-duped to photo")
+    # Live pair hint via helper (singletons may not appear in dup groups)
+    cols = ", ".join(dupm.MEMBER_COLS)
+    all_photos = [dict(r) for r in conn.execute(f"SELECT {cols} FROM photos WHERE batch_id=?", (bid,))]
+    flags = dupm._live_pair_flags(all_photos, cfg_a)
+    heic_id = conn.execute("SELECT id FROM photos WHERE path=?", (str(heic),)).fetchone()["id"]
+    mov_id = conn.execute("SELECT id FROM photos WHERE path=?", (str(mov),)).fetchone()["id"]
+    if not flags.get(heic_id) or not flags.get(mov_id):
+        raise Fail(f"has_live_pair expected for HEIC+MOV: heic={flags.get(heic_id)} mov={flags.get(mov_id)}")
+    _ok("Live HEIC+MOV separate pools + has_live_pair", f"heic={heic_id} mov={mov_id}")
+
+    ver0 = dupm.selection_version(conn, bid)
+    applied = dupm.apply_l0_defaults(conn, bid, cfg=cfg_a)
+    if applied["dup_selection_version"] <= ver0:
+        raise Fail(f"apply-l0 must bump version: {ver0} -> {applied}")
+    rows = {
+        r["id"]: r["dup_action"]
+        for r in conn.execute("SELECT id,dup_action FROM photos WHERE batch_id=?", (bid,))
+    }
+    if rows[leader_id] != "keep":
+        raise Fail(f"L0 leader should be keep, got {rows[leader_id]}")
+    if rows[f1] != "delete" or rows[f2] != "delete":
+        raise Fail(f"L0 followers should be delete: {rows[f1]},{rows[f2]}")
+    # Near must not be pre-selected by apply-l0 (exact-only)
+    near_actions = [
+        dict(r) for r in conn.execute("SELECT path,dup_action FROM photos WHERE batch_id=?", (bid,))
+        if "near_" in Path(r["path"]).name
+    ]
+    if any(r["dup_action"] == "delete" for r in near_actions):
+        raise Fail(f"apply-l0 must not preselect near deletes: {near_actions}")
+    _ok("apply-l0 sets exact keep/delete; near untouched", f"ver={applied['dup_selection_version']}")
+
+    ver1 = applied["dup_selection_version"]
+    cleared = dupm.clear_selection(conn, bid, clear_all=False)
+    if cleared["dup_selection_version"] <= ver1:
+        raise Fail("clear must bump version")
+    if conn.execute(
+        "SELECT COUNT(*) FROM photos WHERE batch_id=? AND dup_action='delete'", (bid,)
+    ).fetchone()[0] != 0:
+        raise Fail("clear left delete marks")
+    _ok("clear delete marks", f"ver={cleared['dup_selection_version']}")
+
+    # Selection bump + keep≥1 guard
+    dupm.apply_l0_defaults(conn, bid, cfg=cfg_a)
+    ver2 = dupm.selection_version(conn, bid)
+    sel = dupm.set_selection(
+        conn, bid, [{"id": leader_id, "action": "keep"}, {"id": f1, "action": "delete"}], cfg=cfg_a
+    )
+    if sel["dup_selection_version"] <= ver2:
+        raise Fail("selection must bump version")
+    _ok("selection bumps version", f"ver={sel['dup_selection_version']}")
+
+    try:
+        dupm.set_selection(
+            conn, bid,
+            [
+                {"id": leader_id, "action": "delete"},
+                {"id": f1, "action": "delete"},
+                {"id": f2, "action": "delete"},
+            ],
+            cfg=cfg_a,
+        )
+        raise Fail("keep≥1 guard did not fire")
+    except dupm.SelectionError:
+        _ok("keep≥1 guard rejects all-delete")
+
+    # Detail endpoint shape
+    detail = dupm.get_duplicate_group(conn, bid, leader_id, cfg=cfg_a)
+    if detail["group"]["size"] < 2 or not detail["group"]["members"]:
+        raise Fail(f"detail missing members: {detail}")
+    _ok("group detail", f"grp={leader_id} size={detail['group']['size']}")
+
+    # Quarantined hidden by default
+    with conn:
+        conn.execute("UPDATE photos SET quarantined_at=? WHERE id=?", ("2099-01-01", f1))
+    listed2 = dupm.list_duplicate_groups(conn, bid, kind="exact", media="photo", min_size=2, cfg=cfg_a)
+    for g in listed2["groups"]:
+        if any(m["id"] == f1 for m in g["members"]):
+            raise Fail("quarantined member should be hidden by default")
+    listed3 = dupm.list_duplicate_groups(
+        conn, bid, kind="exact", media="photo", min_size=2, include_quarantined=True, cfg=cfg_a
+    )
+    found = any(m["id"] == f1 for g in listed3["groups"] for m in g["members"])
+    if not found:
+        raise Fail("include_quarantined should show quarantined member")
+    _ok("quarantined hidden by default / visible when include_quarantined")
+
+    conn.close()
+    print("  PASS  find-dup Phase A complete")
+
+
 def print_baseline(timings: dict) -> None:
     print("\n=== Baseline timings ===")
     scan_n = timings.get("scan_n", 0)
@@ -1342,6 +1607,11 @@ def main() -> int:
         action="store_true",
         help="Wave4 Live Photo separate pools + video byte-fp/prep checks",
     )
+    ap.add_argument(
+        "--find-dup-phase-a",
+        action="store_true",
+        help="Find-duplicates Phase A: list/selection/L0 defaults/keep≥1/media/live hint",
+    )
     ap.add_argument("--keep-tmp", action="store_true", help="print temp dir and do not delete")
     args = ap.parse_args()
 
@@ -1358,6 +1628,10 @@ def main() -> int:
     timings: dict = {}
     failed = 0
     try:
+        if args.find_dup_phase_a:
+            test_find_dup_phase_a(cfg, fixtures)
+            print("\nALL FIND-DUP PHASE A CHECKS PASSED")
+            return 0
         test_l0_exact_dup(cfg, fixtures, timings)
         test_incremental_fp_reuse(cfg, fixtures, timings)
         test_singleton_skip(cfg, fixtures, timings)

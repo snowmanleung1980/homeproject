@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from picker import backup as backupm
 from picker import cachemgr
 from picker import db as dbm
+from picker import duplicates as dupm
 from picker import indexer
 from picker import cache
 from picker.analyze import ensure_thumb
@@ -313,6 +314,89 @@ def models():
         return {"models": VLM(cfg).models(), "default": cfg["lmstudio"]["model"]}
     except Exception as e:  # noqa: BLE001
         return {"models": [], "default": cfg["lmstudio"]["model"], "error": f"{type(e).__name__}: {e}"}
+
+
+# ---------- 找重複 (Phase A: 檢視／選取；無刪檔) ----------
+class DupSelectionItem(BaseModel):
+    id: int
+    action: str | None = None  # keep | delete | null
+
+
+class DupSelectionBody(BaseModel):
+    items: list[DupSelectionItem]
+
+
+class DupClearBody(BaseModel):
+    clear_all: bool = False  # False = only clear delete marks; True = clear keep+delete
+
+
+@app.get("/api/batches/{bid}/duplicates")
+def list_duplicates(
+    bid: int,
+    kind: str = "all",
+    media: str = "all",
+    min_size: int = 2,
+    include_quarantined: bool = False,
+    limit: int = 500,
+):
+    c = conn()
+    try:
+        return dupm.list_duplicate_groups(
+            c, bid, kind=kind, media=media, min_size=min_size,
+            include_quarantined=include_quarantined, cfg=cfg, limit=limit,
+        )
+    except dupm.SelectionError as e:
+        raise HTTPException(400, str(e)) from e
+    finally:
+        c.close()
+
+
+@app.post("/api/batches/{bid}/duplicates/selection")
+def duplicates_selection(bid: int, body: DupSelectionBody):
+    c = conn()
+    try:
+        return dupm.set_selection(
+            c, bid, [it.model_dump() for it in body.items], cfg=cfg,
+        )
+    except dupm.SelectionError as e:
+        raise HTTPException(400, str(e)) from e
+    finally:
+        c.close()
+
+
+@app.post("/api/batches/{bid}/duplicates/selection/apply-l0-defaults")
+def duplicates_apply_l0(bid: int):
+    c = conn()
+    try:
+        return dupm.apply_l0_defaults(c, bid, cfg=cfg)
+    except dupm.SelectionError as e:
+        raise HTTPException(400, str(e)) from e
+    finally:
+        c.close()
+
+
+@app.post("/api/batches/{bid}/duplicates/selection/clear")
+def duplicates_clear_selection(bid: int, body: DupClearBody = DupClearBody()):
+    c = conn()
+    try:
+        return dupm.clear_selection(c, bid, clear_all=bool(body.clear_all))
+    except dupm.SelectionError as e:
+        raise HTTPException(400, str(e)) from e
+    finally:
+        c.close()
+
+
+@app.get("/api/batches/{bid}/duplicates/{grp}")
+def duplicate_group_detail(bid: int, grp: int, include_quarantined: bool = False):
+    c = conn()
+    try:
+        return dupm.get_duplicate_group(
+            c, bid, grp, include_quarantined=include_quarantined, cfg=cfg,
+        )
+    except dupm.SelectionError as e:
+        raise HTTPException(404, str(e)) from e
+    finally:
+        c.close()
 
 
 # ---------- 結果 ----------
