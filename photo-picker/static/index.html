@@ -48,7 +48,11 @@
   .ph.dup-del{outline:3px solid #dc2626;opacity:.7}
   .ph.dup-keep{outline:3px solid #16a34a}
   .dup-actions label{font-size:12px;cursor:pointer}
+  .ph.dup-q{outline:3px solid #ca8a04;opacity:.75}
   #dupdelmodal{position:fixed;inset:0;background:#000b;display:none;z-index:10;overflow:auto}
+  .dup-tabs button.active{background:#2563eb;color:#fff}
+  .dup-audit-row{display:flex;gap:10px;align-items:flex-start;border-bottom:1px solid #eee;padding:8px 0;font-size:13px}
+  .dup-audit-row .path{flex:1;word-break:break-all}
 </style>
 </head>
 <body>
@@ -125,27 +129,54 @@
     <h2>找重複 <span id="duptitle"></span>
       <button class="gray" onclick="document.getElementById('duppanel').style.display='none'">關閉</button>
     </h2>
-    <div class="msg">複用既有 L0／近似分組。近似組不預選刪除；完全相同可用「套用 L0 預設保留」。預覽刪除後才會隔離（預設不永久刪）。有 Live 配對時刪除不會連動另一媒體。</div>
-    <div class="row">
-      種類
-      <select id="dupkind">
-        <option value="all">全部</option>
-        <option value="exact">完全相同</option>
-        <option value="near">近似</option>
-      </select>
-      媒體
-      <select id="dupmedia">
-        <option value="all">全部</option>
-        <option value="photo">照片</option>
-        <option value="video">影片</option>
-      </select>
-      <button class="gray" id="dupreload">重新載入</button>
-      <button id="dupapplyl0">套用 L0 預設保留</button>
-      <button class="gray" id="dupclear">清除待刪標記</button>
-      <button class="red" id="dupdryrun">預覽刪除</button>
+    <div class="msg">複用既有 L0／近似分組。近似組不預選刪除；完全相同可用「套用 L0 預設保留」。預覽刪除後才會隔離（預設不永久刪）。有 Live 配對時刪除不會連動另一媒體。隔離期內可 Undo 還原。</div>
+    <div class="row dup-tabs">
+      <button id="duptabgroups" class="active">重複組</button>
+      <button class="gray" id="duptabaudit">最近刪除</button>
     </div>
-    <div class="msg" id="dupmsg"></div>
-    <div id="duplist"></div>
+    <div id="dupgroupsview">
+      <div class="row">
+        種類
+        <select id="dupkind">
+          <option value="all">全部</option>
+          <option value="exact">完全相同</option>
+          <option value="near">近似</option>
+        </select>
+        媒體
+        <select id="dupmedia">
+          <option value="all">全部</option>
+          <option value="photo">照片</option>
+          <option value="video">影片</option>
+        </select>
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px">
+          <input type="checkbox" id="dupshowq"> 顯示已隔離
+        </label>
+        <button class="gray" id="dupreload">重新載入</button>
+        <button id="dupapplyl0">套用 L0 預設保留</button>
+        <button class="gray" id="dupclear">清除待刪標記</button>
+        <button class="red" id="dupdryrun">預覽刪除</button>
+      </div>
+      <div class="msg" id="dupmsg"></div>
+      <div id="duplist"></div>
+    </div>
+    <div id="dupauditview" style="display:none">
+      <div class="row">
+        狀態
+        <select id="dupauditstatus">
+          <option value="quarantined,partial_failed">可還原</option>
+          <option value="">全部</option>
+          <option value="quarantined">已隔離</option>
+          <option value="restored">已還原</option>
+          <option value="failed">失敗</option>
+          <option value="partial_failed">部分失敗</option>
+          <option value="script_generated">腳本</option>
+        </select>
+        <button class="gray" id="dupauditreload">重新載入</button>
+        <button id="dupundoselected">還原勾選</button>
+      </div>
+      <div class="msg" id="dupauditmsg"></div>
+      <div id="dupauditlist"></div>
+    </div>
   </div>
 </div>
 <div id="dupdelmodal" onclick="if(event.target===this)this.style.display='none'">

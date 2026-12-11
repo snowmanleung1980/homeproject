@@ -191,7 +191,7 @@ $("export").onclick = async () => {
 };
 $("openout").onclick = () => post("/api/open-output");
 
-// ---------- 找重複 (Phase A) ----------
+// ---------- 找重複 (Phase A/B/C) ----------
 const fmtBytes = (n) => {
   n = Number(n) || 0;
   if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
@@ -200,10 +200,20 @@ const fmtBytes = (n) => {
   return n + " B";
 };
 let dupVersion = 0;
+let dupTab = "groups";
+
+function setDupTab(tab) {
+  dupTab = tab;
+  $("dupgroupsview").style.display = tab === "groups" ? "block" : "none";
+  $("dupauditview").style.display = tab === "audit" ? "block" : "none";
+  $("duptabgroups").className = tab === "groups" ? "active" : "gray";
+  $("duptabaudit").className = tab === "audit" ? "active" : "gray";
+}
 
 async function openFindDup() {
   if (!selBatch) { alert("請先選一個批次"); return; }
   $("duppanel").style.display = "block";
+  setDupTab("groups");
   await loadFindDup();
 }
 async function loadFindDup() {
@@ -212,7 +222,9 @@ async function loadFindDup() {
   try {
     const kind = $("dupkind").value;
     const media = $("dupmedia").value;
-    const r = await api(`/api/batches/${selBatch}/duplicates?kind=${kind}&media=${media}&min_size=2`);
+    const showQ = $("dupshowq").checked;
+    const q = showQ ? "&include_quarantined=true" : "";
+    const r = await api(`/api/batches/${selBatch}/duplicates?kind=${kind}&media=${media}&min_size=2${q}`);
     dupVersion = r.dup_selection_version || 0;
     $("duptitle").textContent = `批次 #${selBatch} · ${r.count} 組 · v${dupVersion}`;
     if (!r.groups.length) {
@@ -228,14 +240,19 @@ async function loadFindDup() {
           : `<span class="badge near">近似</span>`;
       const live = g.has_live_pair ? `<span class="badge live">Live 配對提示</span>` : "";
       const members = (g.members || []).map((m) => {
-        const cls = m.dup_action === "delete" ? "dup-del" : m.dup_action === "keep" || m.suggested_keep ? "dup-keep" : "";
+        const isQ = !!m.quarantined_at;
+        const cls = isQ ? "dup-q" : (m.dup_action === "delete" ? "dup-del" : m.dup_action === "keep" || m.suggested_keep ? "dup-keep" : "");
         const checked = m.dup_action === "delete" ? "checked" : "";
         const liveM = m.has_live_pair ? `<span class="badge live">Live</span> ` : "";
         const res = (m.width && m.height) ? `${m.width}×${m.height}` : "";
+        const undoBtn = isQ
+          ? `<button class="gray" data-undophoto="${m.id}">Undo 還原</button>`
+          : `<label><input type="checkbox" data-del="${m.id}" ${checked}> 待刪</label>`;
         return `<div class="ph ${cls}" data-mid="${m.id}">
           <img src="/api/thumb/${m.id}" loading="lazy" data-big="${m.id}" onerror="this.style.opacity=.2">
           <div class="dup-actions">
-            <label><input type="checkbox" data-del="${m.id}" ${checked}> 待刪</label>
+            ${undoBtn}
+            ${isQ ? '<span class="badge near">已隔離</span> ' : ""}
             ${m.suggested_keep ? "<b>建議保留</b> " : ""}
             <span class="badge media">${esc(m.badge || "")}</span>
             ${m.member_kind === "exact" ? '<span class="badge exact">完全相同</span>' : m.member_kind === "near" ? '<span class="badge near">近似</span>' : ""}
@@ -259,6 +276,9 @@ async function loadFindDup() {
     $("duplist").querySelectorAll("input[data-del]").forEach((cb) => {
       cb.onchange = () => toggleDupDelete(+cb.dataset.del, cb.checked, cb);
     });
+    $("duplist").querySelectorAll("button[data-undophoto]").forEach((btn) => {
+      btn.onclick = () => undoByPhoto(+btn.dataset.undophoto, btn);
+    });
     $("dupmsg").textContent = r.truncated ? "列表已截斷，請縮小篩選。" : "";
   } catch (e) {
     $("dupmsg").textContent = e.message;
@@ -277,10 +297,121 @@ async function toggleDupDelete(id, wantDelete, cb) {
     alert(e.message);
   }
 }
+
+function fmtUndoResult(r) {
+  const ok = r.success_count ?? (r.restored || []).length;
+  const fail = r.fail_count ?? (r.errors || []).length;
+  const conflicts = (r.restored || []).filter((x) => x && x.conflict).length;
+  let msg = `還原成功 ${ok}／失敗 ${fail}`;
+  if (conflicts) msg += `（路徑衝突改名 ${conflicts}）`;
+  if ((r.errors || []).length) {
+    msg += "\n" + r.errors.slice(0, 5).map((e) => `#${e.id}: ${e.error}`).join("\n");
+  }
+  return msg;
+}
+
+async function runUndo(auditIds) {
+  if (!auditIds || !auditIds.length) {
+    alert("沒有可還原的審計列");
+    return null;
+  }
+  const r = await post("/api/delete/undo", { audit_ids: auditIds });
+  return r;
+}
+
+async function undoByPhoto(photoId, btn) {
+  try {
+    if (btn) btn.disabled = true;
+    const st = encodeURIComponent("quarantined,partial_failed");
+    const r = await api(`/api/delete/audit?batch_id=${selBatch}&action_status=${st}&limit=200`);
+    const ids = (r.items || []).filter((x) => x.photo_id === photoId).map((x) => x.id);
+    const out = await runUndo(ids);
+    if (out) {
+      $("dupmsg").textContent = fmtUndoResult(out);
+      await loadFindDup();
+    }
+  } catch (e) {
+    alert(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function loadDupAudit() {
+  if (!selBatch) return;
+  $("dupauditmsg").textContent = "載入中…";
+  try {
+    const st = $("dupauditstatus").value;
+    const q = st ? `&action_status=${encodeURIComponent(st)}` : "";
+    const r = await api(`/api/delete/audit?batch_id=${selBatch}&limit=200${q}`);
+    $("duptitle").textContent = `批次 #${selBatch} · 最近刪除 ${r.count || 0}`;
+    if (!(r.items || []).length) {
+      $("dupauditlist").innerHTML = "<div class='msg'>尚無刪除／隔離紀錄。</div>";
+      $("dupauditmsg").textContent = "";
+      return;
+    }
+    $("dupauditlist").innerHTML = r.items.map((it) => {
+      const canUndo = it.action_status === "quarantined" || it.action_status === "partial_failed";
+      const chk = canUndo
+        ? `<input type="checkbox" data-audit="${it.id}" ${it.action_status === "quarantined" ? "checked" : ""}>`
+        : "";
+      const undoOne = canUndo
+        ? `<button class="gray" data-undoone="${it.id}">Undo</button>`
+        : "";
+      return `<div class="dup-audit-row">
+        ${chk}
+        <div style="min-width:88px"><b>${esc(it.action_status)}</b><br>#${it.id}</div>
+        <div class="path" title="${esc(it.src_path)}">${esc(it.src_path)}
+          ${it.quarantine_path ? `<br>→ ${esc(it.quarantine_path)}` : ""}
+          ${it.error_msg ? `<br><span style="color:#b45309">${esc(it.error_msg)}</span>` : ""}
+        </div>
+        <div style="min-width:120px">${fmtBytes(it.file_size)}<br>${esc(it.created_at || "")}
+          ${it.restored_at ? `<br>還原 ${esc(it.restored_at)}` : ""}</div>
+        ${undoOne}
+      </div>`;
+    }).join("");
+    $("dupauditlist").querySelectorAll("button[data-undoone]").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          btn.disabled = true;
+          const out = await runUndo([+btn.dataset.undoone]);
+          $("dupauditmsg").textContent = fmtUndoResult(out);
+          await loadDupAudit();
+        } catch (e) {
+          alert(e.message);
+          btn.disabled = false;
+        }
+      };
+    });
+    $("dupauditmsg").textContent = "";
+  } catch (e) {
+    $("dupauditmsg").textContent = e.message;
+  }
+}
+
 $("finddup").onclick = () => openFindDup();
 $("dupreload").onclick = () => loadFindDup();
 $("dupkind").onchange = () => loadFindDup();
 $("dupmedia").onchange = () => loadFindDup();
+$("dupshowq").onchange = () => loadFindDup();
+$("duptabgroups").onclick = () => { setDupTab("groups"); loadFindDup(); };
+$("duptabaudit").onclick = () => { setDupTab("audit"); loadDupAudit(); };
+$("dupauditreload").onclick = () => loadDupAudit();
+$("dupauditstatus").onchange = () => loadDupAudit();
+$("dupundoselected").onclick = async () => {
+  try {
+    const ids = [...$("dupauditlist").querySelectorAll("input[data-audit]:checked")].map((x) => +x.dataset.audit);
+    if (!ids.length) { alert("請勾選要還原的列"); return; }
+    $("dupauditmsg").textContent = "還原中…";
+    const out = await runUndo(ids);
+    $("dupauditmsg").textContent = fmtUndoResult(out);
+    await loadDupAudit();
+    if ($("dupshowq").checked) await loadFindDup();
+  } catch (e) {
+    $("dupauditmsg").textContent = e.message;
+    alert(e.message);
+  }
+};
 $("dupapplyl0").onclick = async () => {
   try {
     const r = await post(`/api/batches/${selBatch}/duplicates/selection/apply-l0-defaults`);

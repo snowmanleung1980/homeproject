@@ -1586,8 +1586,8 @@ def test_find_dup_phase_a(cfg: dict, fixtures: Path) -> None:
 
 
 def test_find_dup_safe_delete(cfg: dict, fixtures: Path) -> None:
-    """Phase B: dry-run/commit guards, RAW+JPG cascade quarantine, exporter skip."""
-    print("\n[find-dup safe-delete Phase B] dry-run / quarantine / exporter")
+    """Phase B+C: dry-run/commit, quarantine, undo/audit, exporter skip."""
+    print("\n[find-dup safe-delete Phase B/C] dry-run / quarantine / undo / exporter")
     from picker import deleter as delm
     from picker import duplicates as dupm
     from picker.exporter import Exporter
@@ -1859,8 +1859,156 @@ def test_find_dup_safe_delete(cfg: dict, fixtures: Path) -> None:
     except delm.DeleteError as e:
         _ok("permanent gated", str(e)[:80])
 
+    # ---------- Phase C: undo / audit / conflict / exporter after restore ----------
+    # Audit list filters
+    listed = delm.list_audit(conn, batch_id=bid, limit=50, action_status="quarantined")
+    if not listed["items"]:
+        raise Fail("list_audit quarantined empty after commit")
+    q_ids = [it["id"] for it in listed["items"]]
+    for it in listed["items"]:
+        if it["action_status"] != "quarantined":
+            raise Fail(f"action_status filter leaked {it['action_status']}")
+    _ok("list_audit filters action_status", f"n={len(q_ids)}")
+
+    # Pick exact follower audit (del_id) for clean undo → original path
+    del_audits = [
+        dict(r) for r in conn.execute(
+            """SELECT * FROM delete_audit
+               WHERE photo_id=? AND action_status='quarantined' ORDER BY id""",
+            (del_id,),
+        )
+    ]
+    if not del_audits:
+        raise Fail("no quarantined audit for exact follower")
+    del_audit_id = del_audits[0]["id"]
+    if Path(del_p).exists():
+        raise Fail("source should still be gone before undo")
+
+    und = delm.undo_deletes(conn, cfg_b, audit_ids=[del_audit_id])
+    if und["success_count"] != 1 or und["fail_count"] != 0:
+        raise Fail(f"undo counts wrong: {und}")
+    if not Path(del_p).exists():
+        raise Fail("undo did not restore original src_path")
+    st_row = conn.execute(
+        "SELECT action_status, restored_at FROM delete_audit WHERE id=?",
+        (del_audit_id,),
+    ).fetchone()
+    if st_row["action_status"] != "restored" or not st_row["restored_at"]:
+        raise Fail(f"audit not restored: {dict(st_row)}")
+    q_at = conn.execute(
+        "SELECT quarantined_at FROM photos WHERE id=?", (del_id,)
+    ).fetchone()["quarantined_at"]
+    if q_at is not None:
+        raise Fail("photos.quarantined_at not cleared after undo")
+    if not conn.execute("SELECT 1 FROM files WHERE path=?", (str(del_p),)).fetchone():
+        raise Fail("files row not reinserted after undo")
+    _ok("undo restores original path + files + audit status")
+
+    # Exporter: restored photo may be included again; still-quarantined stay out
+    still_q = [
+        r["photo_id"] for r in conn.execute(
+            "SELECT DISTINCT photo_id FROM delete_audit WHERE action_status='quarantined'"
+        )
+    ]
+    filtered2 = Exporter._filter_active(conn, [keep_id, del_id] + still_q)
+    if del_id not in filtered2:
+        raise Fail("exporter should include restored photo")
+    for pid in still_q:
+        if pid in filtered2:
+            raise Fail(f"exporter leaked still-quarantined {pid}")
+    _ok("exporter skips only non-restored quarantined")
+
+    # Occupied-path conflict: re-quarantine del_id, place a blocker at src, undo → rename
+    with conn:
+        conn.execute("UPDATE photos SET dup_action=NULL WHERE batch_id=?", (bid,))
+        conn.execute("UPDATE photos SET dup_action='keep' WHERE id=?", (keep_id,))
+        conn.execute("UPDATE photos SET dup_action='delete' WHERE id=?", (del_id,))
+        dupm.bump_selection_version(conn, bid)
+    dry_c = delm.dry_run(
+        conn, bid, cfg_b,
+        mode_override="local_quarantine",
+        quarantine_dir_override=str(qdir),
+    )
+    delm.commit_delete(
+        conn, bid, cfg_b, dry_c["confirm_token"],
+        mode_override="local_quarantine",
+        quarantine_dir_override=str(qdir),
+    )
+    if Path(del_p).exists():
+        raise Fail("re-quarantine left source")
+    # Blocker occupies original path
+    _copy_bytes(canon, del_p)
+    conflict_audits = [
+        r["id"] for r in conn.execute(
+            """SELECT id FROM delete_audit
+               WHERE photo_id=? AND action_status='quarantined' ORDER BY id DESC""",
+            (del_id,),
+        )
+    ]
+    if not conflict_audits:
+        raise Fail("missing audit for conflict undo")
+    und_c = delm.undo_deletes(conn, cfg_b, audit_ids=[conflict_audits[0]])
+    if und_c["success_count"] != 1:
+        raise Fail(f"conflict undo failed: {und_c}")
+    item = und_c["restored"][0]
+    if not item.get("conflict") or item.get("restored_to") == str(del_p):
+        raise Fail(f"expected conflict rename: {item}")
+    if not Path(item["restored_to"]).is_file():
+        raise Fail(f"conflict restore file missing: {item['restored_to']}")
+    err_msg = conn.execute(
+        "SELECT error_msg FROM delete_audit WHERE id=?", (conflict_audits[0],)
+    ).fetchone()["error_msg"]
+    if not err_msg or "occupied" not in err_msg.lower():
+        raise Fail(f"conflict not recorded in audit: {err_msg}")
+    _ok("occupied src_path conflict rename", Path(item["restored_to"]).name)
+
+    # undo_days expiry refuse (synthetic audit; do not auto-purge quarantine)
+    with conn:
+        exp_src = root / "expiry_src.jpg"
+        _copy_bytes(canon, exp_src)
+        exp_q = qdir / str(bid) / "expiry_q.jpg"
+        exp_q.parent.mkdir(parents=True, exist_ok=True)
+        _copy_bytes(exp_src, exp_q)
+        exp_src.unlink()
+        cur = conn.execute(
+            """INSERT INTO delete_audit(
+                   job_id, batch_id, photo_id, dup_kind, mode, src_path, quarantine_path,
+                   file_size, full_hash, action_status, error_msg, created_at
+               ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                "expiry-job", bid, keep_id, "exact", "local_quarantine",
+                str(exp_src), str(exp_q), exp_q.stat().st_size, None,
+                "quarantined", None, "2000-01-01T00:00:00Z",
+            ),
+        )
+        exp_aid = cur.lastrowid
+    try:
+        delm.undo_deletes(conn, cfg_b, audit_ids=[exp_aid])
+        raise Fail("expired undo_days must refuse")
+    except delm.DeleteError as e:
+        if "expired" not in str(e).lower() and "undo_days" not in str(e).lower():
+            raise Fail(f"unexpected expiry error: {e}") from e
+        _ok("undo_days expiry refused", str(e)[:80])
+    if not exp_q.is_file():
+        raise Fail("expired undo must not auto-purge quarantine")
+    _ok("expired quarantine not auto-purged")
+
+    # job_id undo path (any remaining quarantined for this job from last commit)
+    job_ids = {
+        r["job_id"] for r in conn.execute(
+            "SELECT DISTINCT job_id FROM delete_audit WHERE batch_id=? AND action_status='quarantined'",
+            (bid,),
+        )
+    }
+    if job_ids:
+        jid = next(iter(job_ids))
+        und_j = delm.undo_deletes(conn, cfg_b, job_id=jid)
+        if und_j["success_count"] + und_j["fail_count"] < 1:
+            raise Fail(f"job_id undo empty: {und_j}")
+        _ok("undo by job_id", f"ok={und_j['success_count']} fail={und_j['fail_count']}")
+
     conn.close()
-    print("  PASS  find-dup safe-delete Phase B complete")
+    print("  PASS  find-dup safe-delete Phase B/C complete")
 
 
 def print_baseline(timings: dict) -> None:
@@ -1903,7 +2051,7 @@ def main() -> int:
     ap.add_argument(
         "--find-dup-safe-delete",
         action="store_true",
-        help="Find-duplicates Phase B: dry-run/commit, cascade quarantine, exporter skip (local_quarantine)",
+        help="Find-duplicates Phase B/C: dry-run/commit, cascade, undo/audit, exporter skip (local_quarantine)",
     )
     ap.add_argument("--keep-tmp", action="store_true", help="print temp dir and do not delete")
     args = ap.parse_args()
