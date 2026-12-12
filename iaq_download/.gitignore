@@ -1,0 +1,9 @@
+# Keep instrument pcap / store notes local unless explicitly pushing to Gitea
+docs/am520-pcap-analysis.md
+docs/tsi7545-pcap-analysis.md
+docs/notes/
+docs/plans/
+docs/project-context.md
+docs/android-web-downloader-plan.md
+node_modules/
+dist/

@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>MB Lab Sample ID</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:12px;background:#f2f2f7;color:#1c1c1e;font-size:15px}
+  h1{font-size:1.2rem;margin:0 0 10px}
+  h3{margin:0 0 8px;color:#1c1c1e;border-bottom:1px solid #e5e5ea;padding-bottom:6px;font-size:1rem}
+  .card{background:#fff;padding:14px;border-radius:12px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  label{font-size:12px;font-weight:600;color:#666;display:block;margin:6px 0 3px}
+  input,button{font-size:15px;width:100%;padding:9px;border:1px solid #d1d1d6;border-radius:8px;background:#fff;font-family:inherit}
+  .btn{color:#fff;font-weight:600;border:none;cursor:pointer;padding:11px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .btn-blue{background:#007aff}.btn-gray{background:#6b7280}
+  .btn:active:not(:disabled){opacity:.7}
+  .row-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .row-btns .btn{flex:1 1 45%;min-width:120px}
+  .msg{padding:8px;border-radius:6px;margin-top:10px;font-size:.88rem;display:none}
+  .msg.err{background:#ffe5e5;color:#b03030;display:block}
+  .msg.ok{background:#e2f5e6;color:#1f6a32;display:block}
+  .hint{font-size:11px;color:#888;margin:2px 0 0}
+  .note{font-size:12px;color:#555;background:#eef3f8;border-radius:8px;padding:8px;margin-top:8px}
+  .warn{font-size:12px;color:#7a4a00;background:#fff4e0;border-radius:8px;padding:8px;margin-top:8px}
+  .preview{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:#f8f8fa;border:1px solid #e5e5ea;border-radius:8px;padding:8px;margin-top:8px;white-space:pre-wrap}
+  .file-name{font-size:12px;color:#444;margin-top:4px}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+
+<h1>MB Lab Sample ID</h1>
+
+<div class="card">
+  <h3>Path A — Upload Field Word + first Sample ID</h3>
+  <p class="note">
+    Upload the Field-exported <strong>.docx</strong> (Description / Vol filled, Sample ID blank).
+    Enter the first Sample ID (e.g. <code>W26090023</code>). The tool fills sequential IDs
+    (<code>W26090023</code>, <code>W26090024</code>, …) for each data row that has a Description,
+    preserving digit width.
+  </p>
+  <p class="warn">
+    Scanned / image PDF uploads are rejected. Prefer Word from Field.
+    PDF download needs LibreOffice (soffice) on the NAS — button enables when available.
+  </p>
+
+  <label for="docxFile">Field Word (.docx)</label>
+  <input id="docxFile" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onchange="onFileChange()">
+  <div id="fileName" class="file-name"></div>
+
+  <label for="firstId">First Sample ID</label>
+  <input id="firstId" placeholder="W26090023" autocomplete="off" oninput="updatePreview()">
+  <p class="hint">Pattern: optional letter prefix + digits. Digits keep their width when incrementing.</p>
+
+  <div id="idPreview" class="preview hidden"></div>
+
+  <div class="row-btns">
+    <button class="btn btn-blue" id="btnWord" onclick="downloadFilled('docx')">Download Word with Sample IDs</button>
+    <button class="btn btn-gray" id="btnPdf" disabled title="Checking PDF converter…">Download PDF</button>
+  </div>
+
+  <div id="msgArea" class="msg"></div>
+</div>
+
+<div class="card">
+  <h3>How it writes IDs</h3>
+  <ul class="hint" style="font-size:12px;color:#555;line-height:1.5;margin:0;padding-left:18px">
+    <li>If the upload still has <code>${sidN}</code> / <code>${sidN__pM}</code> macros → PhpWord <code>setValue</code>.</li>
+    <li>If Field already replaced macros with empty strings → XML cell writer into the Sample ID column (rows with Description only).</li>
+    <li>Limitation: heavily edited / non-standard tables may not be detected; keep the Field template layout.</li>
+  </ul>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const msg = (t, err) => {
+  const m = $('msgArea');
+  m.className = 'msg ' + (err ? 'err' : 'ok');
+  m.textContent = t;
+  if (!err) setTimeout(() => { m.className = 'msg'; m.textContent = ''; }, 5000);
+};
+const showError = t => msg(t, true);
+const showInfo  = t => msg(t, false);
+
+function parseFirstId(raw) {
+  const s = String(raw || '').trim();
+  const m = /^(.*?)(\d+)$/.exec(s);
+  if (!m) return null;
+  return { prefix: m[1], num: m[2], width: m[2].length, raw: s };
+}
+
+function formatId(parsed, offset) {
+  const n = String(parseInt(parsed.num, 10) + offset);
+  return parsed.prefix + n.padStart(parsed.width, '0');
+}
+
+function onFileChange() {
+  const f = $('docxFile').files[0];
+  $('fileName').textContent = f ? f.name + ' (' + Math.round(f.size / 1024) + ' KB)' : '';
+  if (f) {
+    const lower = f.name.toLowerCase();
+    if (lower.endsWith('.pdf')) {
+      showError('PDF selected — Lab fill rejects PDF (especially scanned). Choose a .docx.');
+    } else if (!lower.endsWith('.docx')) {
+      showError('Please choose a .docx file.');
+    } else {
+      showInfo('Ready: ' + f.name);
+    }
+  }
+  updatePreview();
+}
+
+function updatePreview() {
+  const box = $('idPreview');
+  const parsed = parseFirstId($('firstId').value);
+  if (!parsed) {
+    box.classList.add('hidden');
+    box.textContent = '';
+    return;
+  }
+  const sample = [];
+  for (let i = 0; i < 5; i++) sample.push(formatId(parsed, i));
+  box.classList.remove('hidden');
+  box.textContent = 'Preview (first 5): ' + sample.join(', ') + ', …';
+}
+
+let pdfReady = false;
+
+function refreshPdfButton() {
+  const btn = $('btnPdf');
+  fetch('pdf_status.php', { cache: 'no-store' })
+    .then(r => r.json())
+    .then(st => {
+      pdfReady = !!st.available;
+      if (pdfReady) {
+        btn.disabled = false;
+        btn.className = 'btn btn-blue';
+        btn.title = 'Export PDF via ' + (st.engine || 'converter');
+        btn.textContent = 'Download PDF with Sample IDs';
+        btn.onclick = () => downloadFilled('pdf');
+      } else {
+        btn.disabled = true;
+        btn.className = 'btn btn-gray';
+        btn.title = st.hint || 'Install LibreOffice soffice on NAS';
+        btn.textContent = 'Download PDF (converter missing)';
+        btn.onclick = null;
+      }
+    })
+    .catch(() => {
+      pdfReady = false;
+      btn.disabled = true;
+      btn.title = 'Could not reach pdf_status.php';
+      btn.textContent = 'Download PDF (status error)';
+    });
+}
+
+function downloadFilled(format) {
+  const f = $('docxFile').files[0];
+  if (!f) { showError('Please choose a Field .docx file.'); return; }
+  const lower = f.name.toLowerCase();
+  if (lower.endsWith('.pdf')) {
+    showError('PDF upload rejected. Use the Field Word .docx.');
+    return;
+  }
+  if (!lower.endsWith('.docx')) {
+    showError('Only .docx is accepted.');
+    return;
+  }
+  const parsed = parseFirstId($('firstId').value);
+  if (!parsed) {
+    showError('Enter a valid first Sample ID (e.g. W26090023).');
+    return;
+  }
+  if (format === 'pdf' && !pdfReady) {
+    showError('PDF converter not available on this host. Use Word download, or install LibreOffice on NAS.');
+    return;
+  }
+
+  const fd = new FormData();
+  fd.append('file', f);
+  fd.append('first_sample_id', parsed.raw);
+  fd.append('format', format === 'pdf' ? 'pdf' : 'docx');
+
+  showInfo(format === 'pdf' ? 'Filling Sample IDs + converting PDF…' : 'Filling Sample IDs…');
+  $('btnWord').disabled = true;
+  if ($('btnPdf')) $('btnPdf').disabled = true;
+
+  fetch('fill_sample_ids.php', { method: 'POST', body: fd })
+    .then(res => {
+      if (!res.ok) return res.text().then(t => { throw new Error(t || ('HTTP ' + res.status)); });
+      const count  = res.headers.get('X-MB-Lab-Count');
+      const mode   = res.headers.get('X-MB-Lab-Mode');
+      const engine = res.headers.get('X-MB-Pdf-Engine');
+      return res.blob().then(blob => ({ blob, count, mode, engine }));
+    })
+    .then(({ blob, count, mode, engine }) => {
+      const base = (f.name || 'MB').replace(/\.docx$/i, '');
+      const ext = format === 'pdf' ? 'pdf' : 'docx';
+      const fname = base + '-SampleIDs.' + ext;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fname;
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      const bits = [];
+      if (count) bits.push(count + ' IDs');
+      if (mode) bits.push('mode=' + mode);
+      if (engine) bits.push(engine);
+      const extra = bits.length ? ' (' + bits.join(', ') + ')' : '';
+      showInfo('Downloaded ' + fname + extra);
+    })
+    .catch(err => showError('Lab fill failed: ' + err.message))
+    .finally(() => {
+      $('btnWord').disabled = false;
+      refreshPdfButton();
+    });
+}
+
+updatePreview();
+refreshPdfButton();
+</script>
+</body>
+</html>
