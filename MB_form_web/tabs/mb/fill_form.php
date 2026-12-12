@@ -3,12 +3,14 @@
  * Field MB form fill — pick template by sampler, fill header + descN/volN.
  * Sample ID macros (sidN) left blank for field export (Lab path A fills later).
  *
- * TODO(MF-7): docx→PDF on NAS (LibreOffice/soffice). Word-only for now.
+ * JSON body may include "format": "docx" | "pdf" (default docx).
+ * PDF uses mb_pdf.php (LibreOffice soffice preferred; Word COM on Windows).
  */
 error_reporting(E_ALL);
 ini_set('display_errors', 0);
 
 require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/mb_pdf.php';
 use PhpOffice\PhpWord\TemplateProcessor;
 
 const ROWS_PER_PAGE = 11;
@@ -46,10 +48,20 @@ $equipment = trim($input['equipment'] ?? '');
 $clientRef = trim($input['client_ref'] ?? '');
 $samplerKey = strtolower(trim($input['sampler_key'] ?? ''));
 $samples   = $input['samples'] ?? [];
+$format    = strtolower(trim((string) ($input['format'] ?? 'docx')));
+if ($format !== 'docx' && $format !== 'pdf') {
+    fail('format must be docx or pdf.');
+}
 
 if (!is_array($samples) || count($samples) === 0) fail('Sample list is empty.');
 if ($samplerKey === '' || !isset(SAMPLER_TEMPLATES[$samplerKey])) {
     fail('Unknown or missing sampler_key. Use qt30|mb2|sas|settle.');
+}
+if ($format === 'pdf') {
+    $st = mb_pdf_status();
+    if (!$st['available']) {
+        fail('PDF conversion unavailable: ' . $st['hint'], 503);
+    }
 }
 
 $meta = SAMPLER_TEMPLATES[$samplerKey];
@@ -145,8 +157,23 @@ try {
         }
     }
 
-    $tmp = tempnam(sys_get_temp_dir(), 'mbfield') . '.docx';
+    $workDir = sys_get_temp_dir();
+    $stem = 'mbfield_' . bin2hex(random_bytes(6));
+    $tmp = $workDir . DIRECTORY_SEPARATOR . $stem . '.docx';
     $tpl->saveAs($tmp);
+
+    if ($format === 'pdf') {
+        try {
+            $pdf = mb_pdf_convert($tmp, $workDir);
+        } catch (Throwable $e) {
+            @unlink($tmp);
+            fail('PDF conversion failed: ' . $e->getMessage(), 500);
+        }
+        $st = mb_pdf_status();
+        mb_pdf_stream($pdf, 'MB_Field_Form.pdf', [
+            'X-MB-Pdf-Engine' => (string) $st['engine'],
+        ], [$tmp]);
+    }
 
     $outName = 'MB_Field_Form.docx';
     header('Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document');
@@ -154,7 +181,7 @@ try {
     header('Content-Length: ' . filesize($tmp));
     header('Cache-Control: no-cache');
     readfile($tmp);
-    unlink($tmp);
+    @unlink($tmp);
     exit;
 
 } catch (Throwable $e) {

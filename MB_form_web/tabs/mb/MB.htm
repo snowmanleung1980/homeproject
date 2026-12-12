@@ -164,7 +164,7 @@
     <button class="btn btn-green"  onclick="addEmptyRow()">Add Empty Row</button>
     <button class="btn btn-orange" onclick="downloadLabelXls()">Download Labels.xlsx</button>
     <button class="btn btn-blue"   onclick="downloadWordReport()">Download Word Form</button>
-    <button class="btn btn-gray"   disabled title="TODO MF-7: docx→PDF on NAS">Download PDF (TODO MF-7)</button>
+    <button class="btn btn-gray"   id="btnPdf" disabled title="Checking PDF converter…">Download PDF</button>
     <button class="btn btn-red"    onclick="clearList()">Clear List</button>
   </div>
 
@@ -476,12 +476,51 @@ function downloadLabelXls(){
   showInfo(`Downloaded ${fname} (${currentSamples.length} labels).`);
 }
 
-function downloadWordReport(){
+let pdfReady = false;
+let pdfEngine = null;
+
+function refreshPdfButton(){
+  const btn = $('btnPdf');
+  if(!btn) return;
+  fetch('pdf_status.php', { cache: 'no-store' })
+    .then(r => r.json())
+    .then(st => {
+      pdfReady = !!st.available;
+      pdfEngine = st.engine || null;
+      if (pdfReady) {
+        btn.disabled = false;
+        btn.className = 'btn btn-blue';
+        btn.title = 'Export PDF via ' + (pdfEngine || 'converter');
+        btn.textContent = 'Download PDF';
+        btn.onclick = () => downloadForm('pdf');
+      } else {
+        btn.disabled = true;
+        btn.className = 'btn btn-gray';
+        btn.title = st.hint || 'Install LibreOffice soffice on NAS';
+        btn.textContent = 'Download PDF (converter missing)';
+        btn.onclick = null;
+      }
+    })
+    .catch(() => {
+      pdfReady = false;
+      btn.disabled = true;
+      btn.title = 'Could not reach pdf_status.php';
+      btn.textContent = 'Download PDF (status error)';
+    });
+}
+
+function downloadWordReport(){ downloadForm('docx'); }
+
+function downloadForm(format){
   syncFromTable();
   if(!currentSamples.length){ showError("List 是空的，請先新增樣本！"); return; }
 
   currentJob = getJob();
   if(!currentJob.samplerKey){ showError("請先選擇 Type of Sampler。"); return; }
+  if(format === 'pdf' && !pdfReady){
+    showError("PDF converter not available on this host. Use Word, or install LibreOffice on NAS.");
+    return;
+  }
 
   const payload = {
     job_number:  currentJob.jobNumber,
@@ -492,10 +531,11 @@ function downloadWordReport(){
     location:    currentJob.location,
     equipment:   currentJob.equipment,
     client_ref:  currentJob.clientRef,
+    format:      format === 'pdf' ? 'pdf' : 'docx',
     samples:     currentSamples.map(s => ({ desc: s.desc, vol: s.vol, sid: "" }))
   };
 
-  showInfo("Generating Word form...");
+  showInfo(format === 'pdf' ? "Generating PDF…" : "Generating Word form...");
 
   fetch('fill_form.php', {
     method: 'POST',
@@ -504,13 +544,15 @@ function downloadWordReport(){
   })
   .then(res => {
     if(!res.ok) return res.text().then(t => { throw new Error(t); });
-    return res.blob();
+    const engine = res.headers.get('X-MB-Pdf-Engine');
+    return res.blob().then(blob => ({ blob, engine }));
   })
-  .then(blob => {
+  .then(({ blob, engine }) => {
     const dateStr = (currentJob.date || "NoDate").replace(/-/g,"");
     const locStr  = clean(currentJob.location) || "NoLoc";
     const key     = currentJob.samplerKey || "mb";
-    const fname   = `${dateStr}-${locStr}-${key}.docx`;
+    const ext     = format === 'pdf' ? 'pdf' : 'docx';
+    const fname   = `${dateStr}-${locStr}-${key}.${ext}`;
 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -519,15 +561,17 @@ function downloadWordReport(){
     document.body.appendChild(a); a.click(); a.remove();
     URL.revokeObjectURL(url);
 
-    showInfo(`Downloaded ${fname} (${currentSamples.length} samples).`);
+    const extra = engine ? ` [${engine}]` : '';
+    showInfo(`Downloaded ${fname} (${currentSamples.length} samples)${extra}.`);
   })
-  .catch(err => showError("Word 產生失敗：" + err.message));
+  .catch(err => showError((format === 'pdf' ? 'PDF' : 'Word') + ' 產生失敗：' + err.message));
 }
 
 populateSPSelects();
 toggleCount();
 $('sampDate').valueAsDate = new Date();
 onSamplerChange();
+refreshPdfButton();
 </script>
 </body>
 </html>

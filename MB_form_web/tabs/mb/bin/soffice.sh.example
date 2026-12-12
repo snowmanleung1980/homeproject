@@ -1,0 +1,64 @@
+#!/bin/sh
+# Example NAS wrapper: copy to soffice.sh, chmod +x, point pdf_config.local.php at it.
+# Requires Docker / Container Manager and a LibreOffice image that matches NAS arch
+# (DS423 = ARM/aarch64 — prefer an arm64 image or multi-arch tag).
+#
+# Usage from LibreOffice CLI convention:
+#   soffice.sh --headless ... --convert-to pdf --outdir DIR FILE.docx
+#
+# This wrapper strips flags it already applies and forwards convert args.
+
+set -eu
+
+IMAGE="${MB_PDF_LO_IMAGE:-libreoffice/libreoffice:latest}"
+OUTDIR=""
+INPUT=""
+
+# Parse a minimal subset of soffice args we care about.
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--outdir" ]; then
+    OUTDIR="$arg"
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    --outdir) prev="--outdir" ;;
+    *.docx|*.DOCX) INPUT="$arg" ;;
+  esac
+done
+
+if [ -z "$OUTDIR" ] || [ -z "$INPUT" ]; then
+  echo "soffice.sh: need --outdir DIR and a .docx path" >&2
+  exit 2
+fi
+
+# Resolve absolute paths for Docker bind mounts
+case "$OUTDIR" in
+  /*) ;;
+  *) OUTDIR="$(pwd)/$OUTDIR" ;;
+esac
+case "$INPUT" in
+  /*) ;;
+  *) INPUT="$(pwd)/$INPUT" ;;
+esac
+
+IN_DIR="$(dirname "$INPUT")"
+IN_BASE="$(basename "$INPUT")"
+OUT_DIR_ABS="$OUTDIR"
+
+# Same host dir for in/out when possible (simplest mount)
+if [ "$IN_DIR" = "$OUT_DIR_ABS" ]; then
+  docker run --rm \
+    -v "$IN_DIR:/data" \
+    "$IMAGE" \
+    soffice --headless --nologo --nofirststartwizard --norestore \
+      --convert-to pdf --outdir /data "/data/$IN_BASE"
+else
+  docker run --rm \
+    -v "$IN_DIR:/in:ro" \
+    -v "$OUT_DIR_ABS:/out" \
+    "$IMAGE" \
+    soffice --headless --nologo --nofirststartwizard --norestore \
+      --convert-to pdf --outdir /out "/in/$IN_BASE"
+fi
