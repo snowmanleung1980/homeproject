@@ -43,3 +43,5 @@ iaq-report/equipment/Project List.xlsm
 
 # Local temp scripts
 /_tmp_*.ps1
+/_tmp_*/
+/_iaq_tmp/
