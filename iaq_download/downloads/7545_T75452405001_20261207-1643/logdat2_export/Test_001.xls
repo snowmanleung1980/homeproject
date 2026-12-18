@@ -1,0 +1,29 @@
+LogDat2 Data File
+
+Model Number:	7545
+Serial Number:	T75452405001
+Test ID:	001
+Test Abbreviation:	Test 001
+Start Date:	07/12/2026
+Start Time:	16:03:41
+Duration (dd:hh:mm:ss):	0:00:05:00
+Number of points:	1
+Notes:	Test 001
+
+Statistics	Channel:	CO2	T	H
+	Units:	ppm	deg C	%rh
+	Average:	517	26.4	66.6
+	Minimum:	517	26.4	66.6
+	Time of Minimum:	16:08:41	16:08:41	16:08:41
+	Date of Minimum:	07/12/2026	07/12/2026	07/12/2026
+	Maximum:	517	26.4	66.6
+	Time of Maximum:	16:08:41	16:08:41	16:08:41
+	Date of Maximum:	07/12/2026	07/12/2026	07/12/2026
+
+Calibration	Meter:	
+Calibration	Sensor:
+	Cal. Date
+
+Date	Time	CO2	T	H
+dd/MM/yyyy	hh:mm:ss	ppm	deg C	%rh
+07/12/2026	16:08:41	517	26.4	66.6

@@ -1,0 +1,48 @@
+{
+  "identity": {
+    "model": "AM520",
+    "serial": "5201630005",
+    "identify": "AM520-USBVCOM",
+    "qo": 3,
+    "qf": "099",
+    "qe": "B.01",
+    "qc": "090823"
+  },
+  "port": "COM6",
+  "downloaded_at": "2026-12-07T22:30:33+08:00",
+  "logs": [
+    {
+      "log_index": 0,
+      "started_at": "2026-12-04T12:25:11",
+      "expected": 147,
+      "got": 147,
+      "ended_with": "END",
+      "partial": false,
+      "interval_seconds": 2,
+      "duration_seconds": 300,
+      "label": "User3"
+    },
+    {
+      "log_index": 1,
+      "started_at": "2026-12-05T12:10:32",
+      "expected": 22,
+      "got": 22,
+      "ended_with": "END",
+      "partial": false,
+      "interval_seconds": 1,
+      "duration_seconds": 21,
+      "label": "User3"
+    },
+    {
+      "log_index": 2,
+      "started_at": "2026-12-05T12:10:57",
+      "expected": 70,
+      "got": 70,
+      "ended_with": "END",
+      "partial": false,
+      "interval_seconds": 1,
+      "duration_seconds": 69,
+      "label": "User3"
+    }
+  ]
+}

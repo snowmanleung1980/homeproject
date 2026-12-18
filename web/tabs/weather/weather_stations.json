@@ -1,0 +1,274 @@
+[
+  {
+    "station": "Sheung Shui",
+    "station_zh": "上水",
+    "station_id": "RF016"
+  },
+  {
+    "station": "Central Pier",
+    "station_zh": "中環碼頭"
+  },
+  {
+    "station": "Kowloon City",
+    "station_zh": "九龍城"
+  },
+  {
+    "station": "Star Ferry",
+    "station_zh": "九龍天星碼頭"
+  },
+  {
+    "station": "King's Park",
+    "station_zh": "京士柏"
+  },
+  {
+    "station": "King’s Park",
+    "station_zh": "京士柏",
+    "station_id": "RF024"
+  },
+  {
+    "station": "Yuen Long Park",
+    "station_zh": "元朗公園"
+  },
+  {
+    "station": "Pak Tam Chung",
+    "station_zh": "北潭涌",
+    "station_id": "RF006"
+  },
+  {
+    "station": "North Point",
+    "station_zh": "北角"
+  },
+  {
+    "station": "Lamma Island",
+    "station_zh": "南丫島"
+  },
+  {
+    "station": "Kai Tak",
+    "station_zh": "啟德",
+    "station_id": "RF025"
+  },
+  {
+    "station": "Kai Tak Runway Park",
+    "station_zh": "啟德跑道公園"
+  },
+  {
+    "station": "Peng Chau",
+    "station_zh": "坪洲",
+    "station_id": "RF012"
+  },
+  {
+    "station": "Tap Mun",
+    "station_zh": "塔門"
+  },
+  {
+    "station": "Tai Po",
+    "station_zh": "大埔"
+  },
+  {
+    "station": "Tai Po Market",
+    "station_zh": "大埔墟",
+    "station_id": "RF005"
+  },
+  {
+    "station": "Tai Po Kau",
+    "station_zh": "大埔滘"
+  },
+  {
+    "station": "Tai Mo Shan",
+    "station_zh": "大帽山"
+  },
+  {
+    "station": "Tai Mei Tuk",
+    "station_zh": "大美督",
+    "station_id": "RF004"
+  },
+  {
+    "station": "Tate's Cairn",
+    "station_zh": "大老山"
+  },
+  {
+    "station": "Tai Lung",
+    "station_zh": "大隴",
+    "station_id": "RF017"
+  },
+  {
+    "station": "Tseung Kwan O",
+    "station_zh": "將軍澳",
+    "station_id": "RF008"
+  },
+  {
+    "station": "Tuen Mun",
+    "station_zh": "屯門",
+    "station_id": "RF019"
+  },
+  {
+    "station": "The Peak",
+    "station_zh": "山頂",
+    "station_id": "RF028"
+  },
+  {
+    "station": "Broadcast Drive",
+    "station_zh": "廣播道",
+    "station_id": "K02"
+  },
+  {
+    "station": "Ta Kwu Ling",
+    "station_zh": "打鼓嶺",
+    "station_id": "RF015"
+  },
+  {
+    "station": "San Po Kong",
+    "station_zh": "新蒲崗",
+    "station_id": "K09"
+  },
+  {
+    "station": "Ngong Ping",
+    "station_zh": "昂坪",
+    "station_id": "RF013"
+  },
+  {
+    "station": "Waglan Island",
+    "station_zh": "橫瀾島",
+    "station_id": "RF010"
+  },
+  {
+    "station": "Shui Pin Wai",
+    "station_zh": "水邊圍",
+    "station_id": "N12"
+  },
+  {
+    "station": "Sha Chau",
+    "station_zh": "沙洲"
+  },
+  {
+    "station": "Sha Tin",
+    "station_zh": "沙田",
+    "station_id": "RF020"
+  },
+  {
+    "station": "Lau Fau Shan",
+    "station_zh": "流浮山",
+    "station_id": "RF001"
+  },
+  {
+    "station": "Sham Shui Po",
+    "station_zh": "深水埗",
+    "station_id": "RF022"
+  },
+  {
+    "station": "Clear Water Bay",
+    "station_zh": "清水灣",
+    "station_id": "RF009"
+  },
+  {
+    "station": "Kau Sai Chau",
+    "station_zh": "滘西洲",
+    "station_id": "RF007"
+  },
+  {
+    "station": "Wetland Park",
+    "station_zh": "濕地公園",
+    "station_id": "RF002"
+  },
+  {
+    "station": "Shek Kong",
+    "station_zh": "石崗",
+    "station_id": "RF003"
+  },
+  {
+    "station": "Shau Kei Wan",
+    "station_zh": "筲箕灣",
+    "station_id": "RF026"
+  },
+  {
+    "station": "Tsuen Wan Ho Koon",
+    "station_zh": "荃灣可觀",
+    "station_id": "RF018"
+  },
+  {
+    "station": "Tsuen Wan Shing Mun Valley",
+    "station_zh": "荃灣城門谷"
+  },
+  {
+    "station": "Sai Kung",
+    "station_zh": "西貢",
+    "station_id": "N15"
+  },
+  {
+    "station": "Kwun Tong",
+    "station_zh": "觀塘",
+    "station_id": "K03"
+  },
+  {
+    "station": "Stanley",
+    "station_zh": "赤柱",
+    "station_id": "H15"
+  },
+  {
+    "station": "Chek Lap Kok",
+    "station_zh": "赤鱲角"
+  },
+  {
+    "station": "Happy Valley",
+    "station_zh": "跑馬地",
+    "station_id": "RF027"
+  },
+  {
+    "station": "Cheung Chau",
+    "station_zh": "長洲",
+    "station_id": "RF011"
+  },
+  {
+    "station": "Cheung Chau Beach",
+    "station_zh": "長洲泳灘"
+  },
+  {
+    "station": "Cheung Ching",
+    "station_zh": "長青",
+    "station_id": "RF021"
+  },
+  {
+    "station": "Green Island",
+    "station_zh": "青洲"
+  },
+  {
+    "station": "Tsing Yi",
+    "station_zh": "青衣"
+  },
+  {
+    "station": "HK Park",
+    "station_zh": "香港公園"
+  },
+  {
+    "station": "Hong Kong International Airport",
+    "station_zh": "香港國際機場",
+    "station_id": "RF014"
+  },
+  {
+    "station": "HK Observatory",
+    "station_zh": "香港天文台"
+  },
+  {
+    "station": "Hong Kong Observatory",
+    "station_zh": "香港天文台",
+    "station_id": "RF023"
+  },
+  {
+    "station": "Hong Kong Sea School",
+    "station_zh": "香港航海學校"
+  },
+  {
+    "station": "Magazine Gap",
+    "station_zh": "馬己仙峽",
+    "station_id": "H17"
+  },
+  {
+    "station": "Wong Tai Sin",
+    "station_zh": "黃大仙"
+  },
+  {
+    "station": "Wong Chuk Hang",
+    "station_zh": "黃竹坑",
+    "station_id": "H24"
+  }
+]

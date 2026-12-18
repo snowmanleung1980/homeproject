@@ -1,0 +1,11 @@
+{
+	"appId": "work.ckck.iaq.usbhost",
+	"appName": "IAQ USB Host",
+	"webDir": "dist",
+	"android": {
+		"allowMixedContent": false
+	},
+	"server": {
+		"androidScheme": "https"
+	}
+}

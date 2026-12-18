@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Delivery Order</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:12px;background:#f2f2f7;color:#1c1c1e;font-size:15px}
+  h1{font-size:1.2rem;margin:0 0 10px}
+  h3{margin:0 0 8px;border-bottom:1px solid #e5e5ea;padding-bottom:6px;font-size:1rem}
+  .card{background:#fff;padding:14px;border-radius:12px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .tabs{display:flex;gap:6px;margin-bottom:12px}
+  .tabs button{flex:1;padding:10px;border:1px solid #d1d1d6;border-radius:8px;background:#fff;font-weight:600;cursor:pointer}
+  .tabs button.active{background:#007aff;color:#fff;border-color:#007aff}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .full{grid-column:1 / -1}
+  @media (max-width:700px){.grid{grid-template-columns:1fr}}
+  label{font-size:12px;font-weight:600;color:#666;display:block;margin:6px 0 3px}
+  input,select,textarea,button{font-size:15px;width:100%;padding:9px;border:1px solid #d1d1d6;border-radius:8px;background:#fff;font-family:inherit}
+  textarea{min-height:64px;resize:vertical}
+  .btn{color:#fff;font-weight:600;border:none;cursor:pointer;padding:11px}
+  .btn-blue{background:#007aff}.btn-green{background:#2a8a4a}.btn-red{background:#c0392b}.btn-gray{background:#6b7280}
+  .btn:active{opacity:.7}.btn:disabled{opacity:.5;cursor:not-allowed}
+  .row-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .row-btns .btn{flex:1 1 40%;min-width:110px}
+  .msg{padding:8px;border-radius:6px;margin-top:10px;font-size:.88rem;display:none}
+  .msg.err{background:#ffe5e5;color:#b03030;display:block}
+  .msg.ok{background:#e2f5e6;color:#1f6a32;display:block}
+  .msg.load{background:#eef3f8;color:#555;display:block}
+  .hint{font-size:11px;color:#888;margin:4px 0 0}
+  .co{border:1px solid #e5e5ea;border-radius:8px;padding:10px;margin-bottom:8px}
+  .co h4{margin:0 0 6px;font-size:.95rem}
+  .co .meta{font-size:12px;color:#666;white-space:pre-wrap}
+  .ct{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;font-size:13px}
+  .ct span{flex:1 1 140px}
+  .ct .mini{width:auto;padding:6px 10px;font-size:12px}
+  .badge{display:inline-block;background:#eef3f8;border-radius:4px;padding:1px 6px;font-size:11px;margin-left:4px}
+  .hidden{display:none!important}
+  .half-title{font-weight:700;margin:4px 0 0;color:#333}
+</style>
+</head>
+<body>
+
+<h1>📦 Delivery Order / 派送單</h1>
+<p class="hint">編號自動：Delivery Order-yyyymmdd-# · 匯出 Excel 或 PDF · 不存歷史 · A4 上下兩聯</p>
+
+<div class="tabs">
+  <button type="button" class="active" data-pane="do" id="tabDo">開單 Create</button>
+  <button type="button" data-pane="contacts" id="tabContacts">地址簿 Contacts</button>
+</div>
+
+<div id="msg" class="msg"></div>
+
+<!-- ===== CREATE DO ===== -->
+<section id="pane-do" class="card">
+  <h3>開單 Create Delivery Order</h3>
+  <div class="grid">
+    <div>
+      <label>列印模式 Print mode</label>
+      <select id="mode">
+        <option value="duplicate">一單兩份 Duplicate (上／下相同)</option>
+        <option value="two_orders">兩張不同單 Two orders (上／下)</option>
+      </select>
+    </div>
+    <div>
+      <label>匯出格式 Format</label>
+      <select id="format">
+        <option value="xlsx">Excel (.xlsx)</option>
+        <option value="pdf">PDF</option>
+      </select>
+      <p class="hint" id="pdfHint">檢查 PDF 引擎中…</p>
+    </div>
+  </div>
+
+  <div id="half1" class="grid" style="margin-top:12px">
+    <div class="full half-title">上聯 Order 1</div>
+    <div>
+      <label>類型 Type</label>
+      <select id="o1_type"><option value="send">Send Out / 派件</option><option value="pickup">Pick Up / 取件</option></select>
+    </div>
+    <div>
+      <label>申請人 Request by</label>
+      <input id="o1_by" placeholder="姓名">
+    </div>
+    <div>
+      <label>申請日期 Request date</label>
+      <input id="o1_req" type="date">
+    </div>
+    <div>
+      <label>要求派送日期 Delivery date</label>
+      <input id="o1_del" type="date">
+    </div>
+    <div class="full">
+      <label>公司 Company</label>
+      <select id="o1_company"></select>
+    </div>
+    <div>
+      <label>聯絡人 Contact</label>
+      <select id="o1_contact"></select>
+    </div>
+    <div>
+      <label>電話 Tel</label>
+      <input id="o1_tel">
+    </div>
+    <div class="full">
+      <label>地址 Address</label>
+      <textarea id="o1_addr"></textarea>
+    </div>
+    <div class="full">
+      <label>內容 Content</label>
+      <input id="o1_content">
+    </div>
+    <div class="full">
+      <label>備註 Remarks</label>
+      <input id="o1_remarks">
+    </div>
+  </div>
+
+  <div id="half2" class="grid hidden" style="margin-top:12px">
+    <div class="full half-title">下聯 Order 2</div>
+    <div>
+      <label>類型 Type</label>
+      <select id="o2_type"><option value="send">Send Out / 派件</option><option value="pickup">Pick Up / 取件</option></select>
+    </div>
+    <div>
+      <label>申請人 Request by</label>
+      <input id="o2_by" placeholder="姓名">
+    </div>
+    <div>
+      <label>申請日期 Request date</label>
+      <input id="o2_req" type="date">
+    </div>
+    <div>
+      <label>要求派送日期 Delivery date</label>
+      <input id="o2_del" type="date">
+    </div>
+    <div class="full">
+      <label>公司 Company</label>
+      <select id="o2_company"></select>
+    </div>
+    <div>
+      <label>聯絡人 Contact</label>
+      <select id="o2_contact"></select>
+    </div>
+    <div>
+      <label>電話 Tel</label>
+      <input id="o2_tel">
+    </div>
+    <div class="full">
+      <label>地址 Address</label>
+      <textarea id="o2_addr"></textarea>
+    </div>
+    <div class="full">
+      <label>內容 Content</label>
+      <input id="o2_content">
+    </div>
+    <div class="full">
+      <label>備註 Remarks</label>
+      <input id="o2_remarks">
+    </div>
+  </div>
+
+  <div class="row-btns">
+    <button class="btn btn-blue" id="btnExport" onclick="exportDo()">⬇ 匯出 Export</button>
+  </div>
+</section>
+
+<!-- ===== CONTACTS ===== -->
+<section id="pane-contacts" class="card hidden">
+  <h3>地址簿 Address book</h3>
+  <div class="grid">
+    <div class="full"><label>公司名稱 Company</label><input id="new_co_name"></div>
+    <div><label>中文地址 Chi address</label><textarea id="new_co_chi"></textarea></div>
+    <div><label>英文地址 Eng address</label><textarea id="new_co_eng"></textarea></div>
+    <div><label>備註 Remarks</label><input id="new_co_remarks"></div>
+    <div><label>聯絡人（可選）Contact</label><input id="new_co_ct"></div>
+    <div><label>電話 Tel</label><input id="new_co_tel"></div>
+  </div>
+  <div class="row-btns">
+    <button class="btn btn-green" onclick="createCompany()">＋ 新增公司 Add company</button>
+    <button class="btn btn-gray" onclick="loadContacts()">↻ 重新載入 Reload</button>
+  </div>
+  <div id="coList" style="margin-top:14px"></div>
+</section>
+
+<script>
+const API = 'api_contacts.php';
+const FILL = 'fill_do.php';
+const $ = id => document.getElementById(id);
+let companies = [];
+
+function msg(text, kind){
+  const m=$('msg'); m.className='msg '+(kind||'ok'); m.textContent=text;
+  if(kind==='ok') setTimeout(()=>{ if(m.textContent===text){ m.className='msg'; m.textContent=''; }}, 4000);
+}
+const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+
+function todayYmd(){
+  const d=new Date();
+  const p=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());
+}
+function plusDays(ymd, n){
+  const d=new Date(ymd+'T00:00:00');
+  d.setDate(d.getDate()+n);
+  const p=x=>String(x).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());
+}
+
+/* panes */
+document.querySelectorAll('.tabs button').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    document.querySelectorAll('.tabs button').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+    const pane=btn.dataset.pane;
+    $('pane-do').classList.toggle('hidden', pane!=='do');
+    $('pane-contacts').classList.toggle('hidden', pane!=='contacts');
+  });
+});
+
+$('mode').addEventListener('change', ()=>{
+  $('half2').classList.toggle('hidden', $('mode').value!=='two_orders');
+});
+
+function resolveAddr(co){
+  const chi=(co.chi_address||'').trim();
+  return chi || (co.eng_address||'');
+}
+
+function fillCompanySelects(){
+  ['o1_company','o2_company'].forEach(id=>{
+    const sel=$(id);
+    const cur=sel.value;
+    sel.innerHTML='<option value="">-- 選擇公司 Select --</option>';
+    companies.forEach(co=>{
+      sel.add(new Option(co.name, co.id));
+    });
+    if(cur) sel.value=cur;
+  });
+}
+
+function onCompanyChange(prefix){
+  const coId=$(prefix+'_company').value;
+  const co=companies.find(c=>c.id===coId);
+  const ctSel=$(prefix+'_contact');
+  ctSel.innerHTML='';
+  if(!co){
+    $(prefix+'_tel').value='';
+    $(prefix+'_addr').value='';
+    return;
+  }
+  $(prefix+'_addr').value=resolveAddr(co);
+  const list=co.contacts||[];
+  if(!list.length){
+    ctSel.add(new Option('(無聯絡人)', ''));
+    $(prefix+'_tel').value='';
+    return;
+  }
+  list.forEach(ct=>{
+    const label=(ct.name||'(無姓名)')+(ct.is_default?' ★':'');
+    ctSel.add(new Option(label, ct.id));
+  });
+  const def=list.find(c=>c.is_default)||list[0];
+  ctSel.value=def.id;
+  $(prefix+'_tel').value=def.tel||'';
+}
+
+function onContactChange(prefix){
+  const co=companies.find(c=>c.id===$(prefix+'_company').value);
+  if(!co) return;
+  const ct=(co.contacts||[]).find(c=>c.id===$(prefix+'_contact').value);
+  $(prefix+'_tel').value=ct?(ct.tel||''):'';
+}
+
+['o1','o2'].forEach(p=>{
+  $(p+'_company').addEventListener('change', ()=>onCompanyChange(p));
+  $(p+'_contact').addEventListener('change', ()=>onContactChange(p));
+});
+
+async function loadContacts(){
+  msg('載入地址簿…','load');
+  try{
+    const res=await fetch(API+'?action=list');
+    const data=await res.json();
+    if(!data.ok && data.error) throw new Error(data.error);
+    companies=data.companies||[];
+    fillCompanySelects();
+    renderContacts();
+    msg('已載入 '+companies.length+' 間公司。','ok');
+  }catch(e){ msg('載入失敗：'+e.message,'err'); }
+}
+
+function renderContacts(){
+  const box=$('coList');
+  if(!companies.length){ box.innerHTML='<p class="hint">尚無公司。</p>'; return; }
+  box.innerHTML=companies.map(co=>{
+    const cts=(co.contacts||[]).map(ct=>`
+      <div class="ct">
+        <span>${esc(ct.name||'(無姓名)')} ${ct.is_default?'<span class="badge">預設</span>':''}<br><small>${esc(ct.tel||'')}</small></span>
+        <button type="button" class="btn btn-gray mini" onclick="editContact('${co.id}','${ct.id}')">改</button>
+        <button type="button" class="btn btn-red mini" onclick="delContact('${co.id}','${ct.id}')">刪</button>
+      </div>`).join('') || '<p class="hint">無聯絡人</p>';
+    return `<div class="co">
+      <h4>${esc(co.name)}</h4>
+      <div class="meta">${esc(co.chi_address||'')}${co.chi_address&&co.eng_address?'\n':''}${esc(co.eng_address||'')}${co.remarks?'\n備註: '+esc(co.remarks):''}</div>
+      ${cts}
+      <div class="row-btns">
+        <button type="button" class="btn btn-green mini" style="flex:0" onclick="addContact('${co.id}')">＋ 聯絡人</button>
+        <button type="button" class="btn btn-gray mini" style="flex:0" onclick="editCompany('${co.id}')">編輯公司</button>
+        <button type="button" class="btn btn-red mini" style="flex:0" onclick="delCompany('${co.id}')">刪公司</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function apiPost(payload){
+  const res=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const data=await res.json();
+  if(!data.ok) throw new Error(data.error||'API error');
+  return data;
+}
+
+async function createCompany(){
+  const name=$('new_co_name').value.trim();
+  if(!name){ msg('請輸入公司名稱','err'); return; }
+  try{
+    await apiPost({
+      action:'create_company',
+      name,
+      chi_address:$('new_co_chi').value,
+      eng_address:$('new_co_eng').value,
+      remarks:$('new_co_remarks').value,
+      contact_name:$('new_co_ct').value,
+      contact_tel:$('new_co_tel').value
+    });
+    ['new_co_name','new_co_chi','new_co_eng','new_co_remarks','new_co_ct','new_co_tel'].forEach(id=>$(id).value='');
+    await loadContacts();
+    msg('已新增公司','ok');
+  }catch(e){ msg(e.message,'err'); }
+}
+
+async function editCompany(id){
+  const co=companies.find(c=>c.id===id); if(!co) return;
+  const name=prompt('公司名稱', co.name); if(name===null) return;
+  const chi=prompt('中文地址', co.chi_address||''); if(chi===null) return;
+  const eng=prompt('英文地址', co.eng_address||''); if(eng===null) return;
+  const remarks=prompt('備註', co.remarks||''); if(remarks===null) return;
+  try{
+    await apiPost({action:'update_company', id, name, chi_address:chi, eng_address:eng, remarks});
+    await loadContacts();
+  }catch(e){ msg(e.message,'err'); }
+}
+
+async function delCompany(id){
+  if(!confirm('確定刪除此公司及其聯絡人？')) return;
+  try{ await apiPost({action:'delete_company', id}); await loadContacts(); }
+  catch(e){ msg(e.message,'err'); }
+}
+
+async function addContact(company_id){
+  const name=prompt('聯絡人姓名',''); if(name===null) return;
+  const tel=prompt('電話','')||'';
+  try{ await apiPost({action:'create_contact', company_id, name, tel, is_default:true}); await loadContacts(); }
+  catch(e){ msg(e.message,'err'); }
+}
+
+async function editContact(company_id, id){
+  const co=companies.find(c=>c.id===company_id); if(!co) return;
+  const ct=(co.contacts||[]).find(c=>c.id===id); if(!ct) return;
+  const name=prompt('聯絡人姓名', ct.name||''); if(name===null) return;
+  const tel=prompt('電話', ct.tel||''); if(tel===null) return;
+  const def=confirm('設為預設聯絡人？');
+  try{ await apiPost({action:'update_contact', company_id, id, name, tel, is_default:def}); await loadContacts(); }
+  catch(e){ msg(e.message,'err'); }
+}
+
+async function delContact(company_id, id){
+  if(!confirm('刪除此聯絡人？')) return;
+  try{ await apiPost({action:'delete_contact', company_id, id}); await loadContacts(); }
+  catch(e){ msg(e.message,'err'); }
+}
+
+function collectHalf(prefix){
+  const coId=$(prefix+'_company').value;
+  if(!coId) return null;
+  return {
+    type: $(prefix+'_type').value,
+    request_by: $(prefix+'_by').value.trim(),
+    request_date: $(prefix+'_req').value,
+    delivery_date: $(prefix+'_del').value,
+    company_id: coId,
+    contact_id: $(prefix+'_contact').value,
+    tel: $(prefix+'_tel').value.trim(),
+    address: $(prefix+'_addr').value.trim(),
+    content: $(prefix+'_content').value.trim(),
+    remarks: $(prefix+'_remarks').value.trim()
+  };
+}
+
+async function exportDo(){
+  const mode=$('mode').value;
+  const format=$('format').value;
+  const order1=collectHalf('o1');
+  if(!order1){ msg('請選擇上聯公司','err'); return; }
+  let order2=null;
+  if(mode==='two_orders'){
+    order2=collectHalf('o2');
+    if(!order2){ msg('請選擇下聯公司','err'); return; }
+  }
+  msg('產生檔案中…','load');
+  $('btnExport').disabled=true;
+  try{
+    const res=await fetch(FILL,{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({format, mode, order1, order2})
+    });
+    const ct=res.headers.get('Content-Type')||'';
+    if(!res.ok || ct.includes('application/json')){
+      const data=await res.json().catch(()=>({error:'Export failed'}));
+      throw new Error(data.error||('HTTP '+res.status));
+    }
+    const blob=await res.blob();
+    const name=res.headers.get('X-Delivery-Order-Name') || ('Delivery-Order');
+    const ext=format==='pdf'?'.pdf':'.xlsx';
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download=name+ext;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(a.href);
+    msg('已下載 '+name+ext,'ok');
+  }catch(e){ msg(e.message,'err'); }
+  finally{ $('btnExport').disabled=false; }
+}
+
+async function checkPdf(){
+  try{
+    const res=await fetch(FILL);
+    const data=await res.json();
+    if(data.pdf_available){
+      $('pdfHint').textContent='PDF 可用（Gotenberg）。';
+    }else{
+      $('pdfHint').textContent='PDF 暫時不可用：'+(data.pdf_detail||'引擎未就緒')+'；仍可匯出 Excel。';
+    }
+    if(!data.template) msg('警告：找不到填寫範本 templates/Delivery-Order-fillable.xlsx','err');
+  }catch(e){ $('pdfHint').textContent='無法檢查 PDF 狀態'; }
+}
+
+(function init(){
+  const t=todayYmd();
+  $('o1_req').value=t; $('o2_req').value=t;
+  $('o1_del').value=plusDays(t,1); $('o2_del').value=plusDays(t,1);
+  loadContacts();
+  checkPdf();
+})();
+</script>
+</body>
+</html>

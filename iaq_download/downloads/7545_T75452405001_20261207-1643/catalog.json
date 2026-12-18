@@ -1,0 +1,51 @@
+{
+  "identity": {
+    "model": "7545",
+    "serial": "T75452405001",
+    "firmware": ""
+  },
+  "headers": [
+    {
+      "log_index": 0,
+      "name": "Test 001",
+      "occupied": true,
+      "occupancy_id": 820304,
+      "size_like": 817
+    },
+    {
+      "log_index": 1,
+      "name": "Test 002",
+      "occupied": false,
+      "occupancy_id": 4294967295,
+      "size_like": 1614
+    },
+    {
+      "log_index": 2,
+      "name": "Test 003",
+      "occupied": false,
+      "occupancy_id": 4294967295,
+      "size_like": 1614
+    },
+    {
+      "log_index": 3,
+      "name": "Test 004",
+      "occupied": false,
+      "occupancy_id": 4294967295,
+      "size_like": 1614
+    },
+    {
+      "log_index": 4,
+      "name": "Test 005",
+      "occupied": false,
+      "occupancy_id": 4294967295,
+      "size_like": 1614
+    },
+    {
+      "log_index": 5,
+      "name": "Test 006",
+      "occupied": false,
+      "occupancy_id": 4294967295,
+      "size_like": 1614
+    }
+  ]
+}

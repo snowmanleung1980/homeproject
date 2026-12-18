@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Weather Data Explorer</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:12px;background:#f2f2f7;color:#1c1c1e;font-size:15px}
+  h1{font-size:1.2rem;margin:0 0 10px}
+  h3{margin:0 0 8px;color:#1c1c1e;border-bottom:1px solid #e5e5ea;padding-bottom:6px;font-size:1rem}
+  .card{background:#fff;padding:14px;border-radius:12px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .full{grid-column:span 2}
+  label{font-size:12px;font-weight:600;color:#666;display:block;margin:6px 0 3px}
+  input,select,button{font-size:15px;width:100%;padding:9px;border:1px solid #d1d1d6;border-radius:8px;background:#fff;font-family:inherit}
+  .btn{color:#fff;font-weight:600;border:none;cursor:pointer;padding:11px}
+  .btn-blue{background:#007aff}.btn-green{background:#2a8a4a}.btn-gray{background:#6b7280}
+  .btn:active{opacity:.7}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .row-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .row-btns .btn{flex:1 1 45%;min-width:120px}
+  .msg{padding:8px;border-radius:6px;margin-top:10px;font-size:.88rem;display:none}
+  .msg.err{background:#ffe5e5;color:#b03030;display:block}
+  .msg.ok{background:#e2f5e6;color:#1f6a32;display:block}
+  .msg.load{background:#eef3f8;color:#555;display:block}
+  .tbl-wrap{margin-top:10px;overflow:auto;max-height:60vh;border:1px solid #e5e5ea;border-radius:8px}
+  table{width:100%;border-collapse:collapse;font-size:.82rem}
+  th,td{border:1px solid #e5e5ea;padding:5px 7px;text-align:left;white-space:nowrap}
+  th{background:#eef3f8;position:sticky;top:0;z-index:1}
+  tr:nth-child(even) td{background:#fafafa}
+  .count{font-size:13px;color:#666;margin:8px 0 0}
+  .hint{font-size:11px;color:#888;margin:4px 0 0}
+</style>
+</head>
+<body>
+
+<h1>🌦️ Weather Data Explorer</h1>
+
+<div class="card">
+  <h3>查詢條件 Query Filter</h3>
+  <div class="grid">
+    <div class="full">
+      <label>數據集 Dataset</label>
+      <select id="dataset" onchange="onDatasetChange()">
+        <option value="" disabled selected>-- 請選擇 Select --</option>
+        <option value="temperature">氣溫 Temperature</option>
+        <option value="humidity">相對濕度 Humidity</option>
+        <option value="pressure">氣壓 Pressure</option>
+        <option value="wind">風 Wind</option>
+        <option value="rainfall">雨量 Rainfall</option>
+      </select>
+    </div>
+    <div class="full">
+      <label>氣象站 Station</label>
+      <select id="station"><option value="ALL">全部 All</option></select>
+    </div>
+    <div><label>開始日期 Start</label><input id="start" type="date"></div>
+    <div><label>結束日期 End</label><input id="end" type="date"></div>
+    <div class="full">
+      <label>最多筆數 Max rows (server limit)</label>
+      <select id="limit">
+        <option value="5000">5,000</option>
+        <option value="20000">20,000</option>
+        <option value="50000" selected>50,000</option>
+        <option value="200000">200,000</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="row-btns">
+    <button class="btn btn-blue"  id="btnQuery" onclick="runQuery()">🔍 查詢 Query</button>
+    <button class="btn btn-green" id="btnCsv" onclick="downloadCsv()" disabled>⬇ 下載 CSV Download</button>
+  </div>
+
+  <div id="msg" class="msg"></div>
+</div>
+
+<div class="card">
+  <h3>結果預覽 Results Preview</h3>
+  <div id="count" class="count">尚未查詢 No query yet.</div>
+  <div id="tblWrap" class="tbl-wrap" style="display:none"></div>
+  <p class="hint">預覽最多顯示 1,000 行；下載 CSV 會包含全部查詢結果。下拉同結果會同時顯示中文站名同英文站名。Preview shows up to 1,000 rows; CSV download contains all fetched rows. Station names are shown in Chinese and English.</p>
+</div>
+
+<script>
+const API = 'weather_api.php';
+const PREVIEW_CAP = 1000;
+const COL_LABELS = {
+  obs_time: '時間 Time',
+  station: '英文站名 English',
+  station_zh: '中文站名 Chinese',
+  station_id: '站號 Station ID',
+  air_temp: '氣溫 air_temp',
+  rh: '相對濕度 rh',
+  mslp: '氣壓 mslp',
+  wind_direction: '風向 wind_direction',
+  wind_speed: '風速 wind_speed',
+  max_gust: '最高陣風 max_gust',
+  rainfall_mm: '雨量 rainfall_mm'
+};
+
+let lastRows = [];
+let lastCols = [];
+
+const $ = id => document.getElementById(id);
+function msg(text, kind){ const m=$('msg'); m.className='msg '+(kind||'ok'); m.textContent=text; if(kind==='ok') setTimeout(()=>{m.className='msg';m.textContent='';},4000); }
+const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function colLabel(c){ return COL_LABELS[c] || c; }
+
+/* default dates: last 7 days */
+(function initDates(){
+  const today = new Date();
+  const wk = new Date(); wk.setDate(today.getDate()-6);
+  const f = d => d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  $('end').value = f(today);
+  $('start').value = f(wk);
+})();
+
+function stationOption(s){
+  if (typeof s === 'string') return {en:s, zh:s};
+  const en = s.station || '';
+  const zh = s.station_zh || en;
+  return {en, zh};
+}
+
+/* dataset change -> load stations */
+async function onDatasetChange(){
+  const ds = $('dataset').value;
+  const sel = $('station');
+  sel.innerHTML = '<option value="ALL">全部 All</option>';
+  if(!ds) return;
+  msg('載入氣象站清單… Loading stations…','load');
+  try{
+    const res = await fetch(`${API}?action=stations&dataset=${encodeURIComponent(ds)}`);
+    const data = await res.json();
+    if(data.error) throw new Error(data.error);
+    (data.stations||[]).forEach(s => {
+      const {en, zh} = stationOption(s);
+      const label = (zh && zh !== en) ? `${zh} (${en})` : en;
+      sel.add(new Option(label, en));
+    });
+    msg(`已載入 ${(data.stations||[]).length} 個氣象站。`,'ok');
+  }catch(e){ msg('載入氣象站失敗 Load stations failed：'+e.message,'err'); }
+}
+
+/* run query */
+async function runQuery(){
+  const ds = $('dataset').value;
+  if(!ds){ msg('請先選擇數據集 Please select a dataset.','err'); return; }
+  const start = $('start').value, end = $('end').value;
+  if(!start || !end){ msg('請選擇開始/結束日期 Please pick start & end dates.','err'); return; }
+  if(start > end){ msg('開始日期不能晚於結束日期 Start must be ≤ End.','err'); return; }
+
+  const params = new URLSearchParams({
+    action:'query', dataset:ds, start, end,
+    station: $('station').value || 'ALL',
+    limit: $('limit').value
+  });
+
+  $('btnQuery').disabled = true;
+  $('btnCsv').disabled = true;
+  msg('查詢中… Querying…','load');
+
+  try{
+    const res = await fetch(`${API}?${params.toString()}`);
+    const data = await res.json();
+    if(data.error) throw new Error(data.error);
+
+    lastRows = data.rows || [];
+    lastCols = data.columns || [];
+    renderTable();
+
+    let note = `共 ${data.count} 筆 rows.`;
+    if(data.capped) note += ' ⚠️ 已達上限，可能有更多資料 (Row limit reached — increase Max rows).';
+    $('count').textContent = note;
+    $('btnCsv').disabled = (data.count === 0);
+    msg(`查詢完成 Query done：${data.count} 筆。`,'ok');
+  }catch(e){
+    msg('查詢失敗 Query failed：'+e.message,'err');
+    $('count').textContent = '查詢失敗 Query failed.';
+  }finally{
+    $('btnQuery').disabled = false;
+  }
+}
+
+function renderTable(){
+  const wrap = $('tblWrap');
+  if(!lastRows.length){ wrap.style.display='none'; wrap.innerHTML=''; return; }
+  const show = lastRows.slice(0, PREVIEW_CAP);
+  let html = '<table><thead><tr>';
+  lastCols.forEach(c => html += `<th>${esc(colLabel(c))}</th>`);
+  html += '</tr></thead><tbody>';
+  show.forEach(r => {
+    html += '<tr>';
+    lastCols.forEach(c => html += `<td>${esc(r[c])}</td>`);
+    html += '</tr>';
+  });
+  html += '</tbody></table>';
+  wrap.innerHTML = html;
+  wrap.style.display = 'block';
+}
+
+/* client-side CSV of ALL fetched rows (BOM for Excel) */
+function downloadCsv(){
+  if(!lastRows.length){ msg('沒有資料可下載 No data.','err'); return; }
+  const q = v => { v = (v==null)?'':String(v); return /[",\r\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; };
+  let csv = lastCols.map(c => q(colLabel(c))).join(',') + '\r\n';
+  for(const r of lastRows) csv += lastCols.map(c => q(r[c])).join(',') + '\r\n';
+
+  const ds = $('dataset').value || 'data';
+  const now = new Date();
+  const p = n => String(n).padStart(2,'0');
+  const fn = `${ds}_${now.getFullYear()}${p(now.getMonth()+1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}.csv`;
+
+  const blob = new Blob(['\ufeff'+csv], {type:'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = fn;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 1000);
+  msg(`已下載 ${fn}（${lastRows.length} 筆）。`,'ok');
+}
+</script>
+</body>
+</html>

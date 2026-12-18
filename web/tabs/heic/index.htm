@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>圖片轉換與縮放工具</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:12px;background:#f2f2f7;color:#1c1c1e;font-size:15px}
+  h1{font-size:1.2rem;margin:0 0 10px}
+  h3{margin:0 0 8px;border-bottom:1px solid #e5e5ea;padding-bottom:6px;font-size:1rem}
+  .card{background:#fff;padding:14px;border-radius:12px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+  .full{grid-column: 1 / -1;}
+  label{font-size:12px;font-weight:600;color:#666;display:block;margin:6px 0 3px}
+  input,select,button{font-size:15px;width:100%;padding:9px;border:1px solid #d1d1d6;border-radius:8px;background:#fff;}
+  .btn{color:#fff;font-weight:600;border:none;cursor:pointer;padding:11px; margin-top:10px;}
+  .btn-blue{background:#007aff} .btn-green{background:#2a8a4a}
+  .btn:active{opacity:.7} .btn:disabled{opacity:.5;cursor:not-allowed}
+  .msg{padding:8px;border-radius:6px;margin-top:10px;font-size:.88rem;display:none}
+  .msg.err{background:#ffe5e5;color:#b03030;display:block}
+  .msg.ok{background:#e2f5e6;color:#1f6a32;display:block}
+  .msg.load{background:#eef3f8;color:#555;display:block}
+  .file-list{font-size:13px; color:#555; margin-top:10px; max-height:150px; overflow-y:auto;}
+</style>
+</head>
+<body>
+
+<h1>🖼️ 圖片轉換與縮放工具</h1>
+
+<div class="card">
+  <h3>設定與上傳</h3>
+  <div class="grid">
+    <div>
+      <label>目標格式 Target Format</label>
+      <select id="format">
+        <option value="jpg">JPG (JPEG)</option>
+        <option value="png">PNG</option>
+        <option value="webp">WEBP</option>
+      </select>
+    </div>
+    
+    <div>
+      <label>最大邊長 Max Dimension (px) - 留空不縮放</label>
+      <input type="number" id="max_dim" placeholder="例如: 1920" min="100" max="8000">
+    </div>
+
+    <div class="full">
+      <label>選擇多個檔案 (支援 HEIC/JPG/PNG 等)</label>
+      <input type="file" id="fileInput" multiple accept="image/*,.heic,.HEIC,.heif,.HEIF">
+    </div>
+
+    <div class="full">
+      <label>或選擇整個資料夾 Select Folder</label>
+      <input type="file" id="folderInput" webkitdirectory directory multiple>
+    </div>
+  </div>
+
+  <div id="fileList" class="file-list"></div>
+
+  <button class="btn btn-blue" id="btnConvert" onclick="uploadAndProcess()">⚙️ 開始處理 Process</button>
+  <a id="btnDownload" class="btn btn-green" style="display:none; text-align:center; text-decoration:none;" href="" download>⬇ 下載 ZIP 壓縮檔</a>
+  
+  <div id="msg" class="msg"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let selectedFiles = [];
+
+function msg(text, kind){ 
+  const m=$('msg'); m.className='msg '+(kind||'ok'); m.textContent=text; 
+}
+
+function updateFileList(files) {
+  // 檢查 Mime Type 或副檔名，確保包含未知 Mime 的 HEIC
+  selectedFiles = Array.from(files).filter(f => 
+    f.type.startsWith('image/') || f.name.match(/\.(heic|heif|jpg|jpeg|png|webp|gif|bmp)$/i)
+  );
+  $('fileList').innerHTML = selectedFiles.length > 0 
+    ? `已選擇 ${selectedFiles.length} 個圖檔。` 
+    : '<span style="color:red">未找到有效的圖片檔案。</span>';
+  $('btnDownload').style.display = 'none';
+}
+
+$('fileInput').addEventListener('change', (e) => updateFileList(e.target.files));
+$('folderInput').addEventListener('change', (e) => updateFileList(e.target.files));
+
+async function uploadAndProcess() {
+  if (selectedFiles.length === 0) {
+    msg('請先選擇圖片檔案或資料夾', 'err');
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append('format', $('format').value);
+  formData.append('max_dim', $('max_dim').value);
+  selectedFiles.forEach(file => formData.append('files[]', file));
+
+  $('btnConvert').disabled = true;
+  msg('上傳並處理中，請稍候... (完成後自動清理快取)', 'load');
+
+  try {
+    const res = await fetch('api.php', { method: 'POST', body: formData });
+    const data = await res.json();
+    
+    if (data.error) throw new Error(data.error);
+
+    msg(`處理成功！共轉換/縮放 ${data.count} 個檔案。`, 'ok');
+    const dlBtn = $('btnDownload');
+    dlBtn.href = data.download_url;
+    dlBtn.style.display = 'block';
+  } catch (e) {
+    msg('處理失敗：' + e.message, 'err');
+  } finally {
+    $('btnConvert').disabled = false;
+  }
+}
+</script>
+</body>
+</html>

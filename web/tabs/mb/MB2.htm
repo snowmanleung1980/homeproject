@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>TBC Sample List Generator</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:12px;background:#f2f2f7;color:#1c1c1e;font-size:15px}
+  h1{font-size:1.2rem;margin:0 0 10px}
+  h3{margin:0 0 8px;color:#1c1c1e;border-bottom:1px solid #e5e5ea;padding-bottom:6px;font-size:1rem}
+  h4{margin:14px 0 6px;font-size:.9rem;color:#444}
+  .card{background:#fff;padding:14px;border-radius:12px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .full{grid-column:span 2}
+  label{font-size:12px;font-weight:600;color:#666;display:block;margin:6px 0 3px}
+  input,select,textarea,button{font-size:15px;width:100%;padding:9px;border:1px solid #d1d1d6;border-radius:8px;background:#fff;font-family:inherit}
+  input:disabled{background:#e5e5ea;color:#999}
+  textarea{resize:vertical;min-height:70px;font-family:monospace;font-size:13px}
+  .btn{color:#fff;font-weight:600;border:none;cursor:pointer;padding:11px}
+  .btn-blue{background:#007aff}.btn-green{background:#2a8a4a}.btn-orange{background:#c67200}.btn-purple{background:#7034a0}.btn-red{background:#b03030}.btn-gray{background:#6b7280}
+  .btn:active{opacity:.7}
+  .row-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .row-btns .btn{flex:1 1 45%;min-width:120px}
+  .add-row{display:flex;gap:6px}
+  .add-row>*{flex:1}
+  .add-row button{flex:0 0 80px;background:#e5e5ea;color:#007aff;font-weight:bold;border:none;border-radius:8px;padding:9px}
+  .sect{border:1px solid #eee;border-radius:10px;padding:10px;margin-top:10px;background:#fafafa}
+  table{width:100%;border-collapse:collapse;margin-top:10px;font-size:.82rem}
+  th,td{border:1px solid #ddd;padding:3px 4px;text-align:left}
+  th{background:#eef3f8}
+  td input{padding:5px;font-size:13px;border:1px solid #d8d8dc}
+  .del-btn{background:#ffe5e5;color:#b03030;border:none;border-radius:6px;padding:6px;font-weight:bold;cursor:pointer;width:auto}
+  .msg{padding:8px;border-radius:6px;margin-top:10px;font-size:.88rem;display:none}
+  .msg.err{background:#ffe5e5;color:#b03030;display:block}
+  .msg.ok{background:#e2f5e6;color:#1f6a32;display:block}
+  .preview{margin-top:10px;display:flex;flex-direction:column;gap:10px}
+  .preview img{width:100%;border:1px solid #ddd;border-radius:6px}
+  .coord-grid{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:6px;font-size:12px}
+  .coord-grid input{padding:5px;font-size:13px}
+  details{margin-top:8px}
+  summary{cursor:pointer;font-weight:600;color:#007aff;font-size:.9rem}
+  .hint{font-size:11px;color:#888;margin:2px 0 0}
+</style>
+</head>
+<body>
+
+<h1>🧫 TBC Sample List Generator</h1>
+
+<!-- Job Info -->
+<div class="card">
+  <h3>Job Information</h3>
+  <div class="grid">
+    <div><label>Job Number</label><input id="jobNum" placeholder="請輸入"></div>
+    <div><label>Sampling Date</label><input id="sampDate" type="date"></div>
+    <div class="full"><label>Client</label><input id="client" placeholder="請輸入"></div>
+    <div class="full"><label>Sample Location</label><input id="sampLoc" placeholder="請輸入 (e.g. YL)"></div>
+  </div>
+</div>
+
+<!-- Sampler Settings -->
+<div class="card">
+  <h3>Sampler Settings</h3>
+  <div class="grid">
+    <div class="full">
+      <label>Type of Sampler</label>
+      <select id="samplerType" onchange="calculateVol()">
+        <option value="" disabled selected>--請選擇--</option>
+        <option value="Quick Take 30 BioStage">Quick Take 30 BioStage</option>
+        <option value="MB2">MB2</option>
+      </select>
+    </div>
+    <div>
+      <label>Sampling Time (min)</label>
+      <select id="sampTime" onchange="calculateVol()">
+        <option value="" disabled selected>--選擇--</option>
+      </select>
+    </div>
+    <div>
+      <label>Vol of Air Sampled (L)</label>
+      <input id="volAir" readonly style="background:#e5e5ea;color:#555">
+    </div>
+    <div class="full">
+      <label>Whole Day? (A-D)  →  控制 ONE / FOUR(A-D)</label>
+      <select id="wholeDay">
+        <option value="" disabled selected>--選擇--</option>
+        <option value="Y">Y (FOUR: A,B,C,D)</option><option value="N">N (ONE)</option>
+      </select>
+    </div>
+  </div>
+</div>
+
+<!-- Sample List Generator -->
+<div class="card">
+  <h3>Sample List Generator</h3>
+
+  <!-- SP Range -->
+  <div class="sect">
+    <h4 style="margin-top:0">① SP Range</h4>
+    <div class="grid">
+      <div><label>SP From</label><select id="spFrom"></select></div>
+      <div><label>SP To</label><select id="spTo"></select></div>
+      <div><label>Exclude From (Optional)</label><select id="exFrom"><option value="">-- None --</option></select></div>
+      <div><label>Exclude To (Optional)</label><select id="exTo"><option value="">-- None --</option></select></div>
+    </div>
+    <button class="btn btn-blue" style="margin-top:10px" onclick="addSPRange()">➕ Add SP Range to List</button>
+  </div>
+
+  <!-- Custom Prefix -->
+  <div class="sect">
+    <h4 style="margin-top:0">② Custom Prefix (非 SP 開頭)</h4>
+    <div class="grid">
+      <div class="full"><label>Custom Prefix</label><input id="customPrefix" placeholder="e.g. AIR / BLK / OUT-"></div>
+      <div>
+        <label>需要編號?</label>
+        <select id="customNum" onchange="toggleCount()">
+          <option value="N" selected>N (只用前綴)</option>
+          <option value="Y">Y (加編號 01,02…)</option>
+        </select>
+      </div>
+      <div>
+        <label>編號數量 (Count)</label>
+        <input id="customCount" type="number" min="1" value="1" disabled>
+      </div>
+    </div>
+    <p class="hint">編號會自動補零 (01, 02, …)，無需設定 Pad Width。前綴不需從 SP From/To 選取。</p>
+    <button class="btn btn-blue" style="margin-top:8px" onclick="addCustom()">➕ Add Custom to List</button>
+  </div>
+
+  <!-- DP List -->
+  <div class="sect">
+    <h4 style="margin-top:0">③ DP List</h4>
+    <div class="add-row" style="margin-bottom:6px">
+      <select id="dpPrefix">
+        <option value="" disabled selected>--字首--</option>
+        <option value="DP1-">DP1-</option>
+        <option value="DP2-">DP2-</option>
+        <option value="DP3-">DP3-</option>
+        <option value="DP4-">DP4-</option>
+      </select>
+      <select id="dpSpTarget"></select>
+      <button onclick="addDP()">暫存</button>
+    </div>
+    <textarea id="dpList" placeholder="每行一筆，例如: DP1-SP05"></textarea>
+    <button class="btn btn-blue" style="margin-top:8px" onclick="addDPList()">➕ Add DP List to List</button>
+  </div>
+
+  <!-- O.A. / F.B. -->
+  <div class="sect">
+    <h4 style="margin-top:0">④ O.A. / F.B.</h4>
+    <div class="row-btns" style="margin-top:0">
+      <button class="btn btn-purple" onclick="addOA()">➕ Add O.A. (含流量)</button>
+      <button class="btn btn-gray" onclick="addFB()">➕ Add F.B. (Vol = --)</button>
+    </div>
+  </div>
+
+  <!-- List actions -->
+  <div class="row-btns">
+    <button class="btn btn-green"  onclick="addEmptyRow()">➕ Add Empty Row</button>
+    <button class="btn btn-orange" onclick="downloadLabelXls()">⬇ Download Labels.xlsx</button>
+    <button class="btn btn-blue"   onclick="downloadWordReport()">📄 Download Word Report</button>
+    <button class="btn btn-red"    onclick="clearList()">🗑 Clear List</button>
+  </div>
+
+  <div id="msgArea" class="msg"></div>
+  <div id="listOut"></div>
+</div>
+
+<!-- Photo Template Fill -->
+<div class="card">
+  <h3>📷 Fill Photo Template</h3>
+  <label>Template image (.jpg / .png, ideally 2328×1654)</label>
+  <input type="file" id="tplImg" accept="image/*">
+
+  <details>
+    <summary>⚙️ Adjust coordinates (defaults match your Scriptable code)</summary>
+    <p style="font-size:12px;color:#666;margin:6px 0">All values are pixel positions on the template image.</p>
+    <div class="coord-grid">
+      <div><label>Job# X</label><input id="cx_job" type="number" value="500"></div>
+      <div><label>Job# Y</label><input id="cy_job" type="number" value="310"></div>
+      <div><label>Date X</label><input id="cx_date" type="number" value="1130"></div>
+      <div><label>Date Y</label><input id="cy_date" type="number" value="310"></div>
+      <div><label>Client X</label><input id="cx_cli" type="number" value="410"></div>
+      <div><label>Client Y</label><input id="cy_cli" type="number" value="350"></div>
+      <div><label>Sampler X</label><input id="cx_smp" type="number" value="1130"></div>
+      <div><label>Sampler Y</label><input id="cy_smp" type="number" value="350"></div>
+      <div><label>Loc X</label><input id="cx_loc" type="number" value="410"></div>
+      <div><label>Loc Y</label><input id="cy_loc" type="number" value="390"></div>
+      <div><label>Row Start X (ID)</label><input id="cx_id" type="number" value="450"></div>
+      <div><label>Row Start Y</label><input id="cy_row" type="number" value="590"></div>
+      <div><label>Row Vol X</label><input id="cx_vol" type="number" value="1050"></div>
+      <div><label>Row Height</label><input id="ch_row" type="number" value="50"></div>
+      <div><label>Rows / Page</label><input id="c_perpage" type="number" value="11"></div>
+      <div><label>Font Size</label><input id="c_font" type="number" value="26"></div>
+    </div>
+  </details>
+
+  <div class="row-btns">
+    <button class="btn btn-purple" onclick="generatePhotos()">🖼 Render Pages (Preview)</button>
+    <button class="btn btn-green"  onclick="downloadAllPhotos()">⬇ Download All JPGs</button>
+  </div>
+
+  <div id="preview" class="preview"></div>
+</div>
+
+<canvas id="cv" style="display:none"></canvas>
+
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+// ===== Constants =====
+const SUFFIXES = ["(A)","(B)","(C)","(D)"];
+const SP_LIST  = Array.from({length:28}, (_,i)=>"SP"+String(i+1).padStart(2,'0'));
+
+let currentSamples = [];   // Accumulating, editable list: [{id, vol}]
+let currentJob = {};
+let templateImage = null;
+let renderedBlobs = [];
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const msg = (t,err) => {
+  const m = $('msgArea');
+  m.className = 'msg ' + (err?'err':'ok');
+  m.textContent = t;
+  if(!err) setTimeout(()=>{ m.className='msg'; m.textContent=''; }, 4000);
+};
+const showError = m => msg(m,true);
+const showInfo  = m => msg(m,false);
+const clean = s => (s||"x").replace(/[\\/:*?"<>|]/g,"_").replace(/\s+/g,"_");
+
+// ===== Dropdowns =====
+function populateSPSelects(){
+  ['spFrom','spTo','dpSpTarget'].forEach(id=>{
+    const sel = $(id);
+    sel.innerHTML = '<option value="" disabled selected>--選擇SP--</option>';
+    SP_LIST.forEach(sp => sel.add(new Option(sp,sp)));
+  });
+  ['exFrom','exTo'].forEach(id=>{
+    const sel = $(id);
+    sel.innerHTML = '<option value="">-- None --</option>';
+    SP_LIST.forEach(sp => sel.add(new Option(sp,sp)));
+  });
+  const st = $('sampTime');
+  st.innerHTML = '<option value="" disabled selected>--選擇--</option>';
+  for(let m=1;m<=10;m++) st.add(new Option(m,m));
+}
+
+function calculateVol(){
+  const type = $('samplerType').value;
+  const t = parseFloat($('sampTime').value);
+  if(!type || !t){ $('volAir').value=''; return; }
+  let v = (type === "MB2") ? t*100 : (type === "Quick Take 30 BioStage" ? t*28.3 : 0);
+  $('volAir').value = v ? v.toFixed(1) : '';
+}
+
+function toggleCount(){
+  $('customCount').disabled = ($('customNum').value !== 'Y');
+}
+
+function addDP(){
+  const p = $('dpPrefix').value, t = $('dpSpTarget').value;
+  if(!p || !t) return;
+  const ta = $('dpList');
+  const cur = ta.value.trim();
+  const item = p + t;
+  if(cur.split('\n').map(s=>s.trim()).includes(item)) return;
+  ta.value = cur ? (cur + "\n" + item) : item;
+}
+
+// ===== Job reader =====
+function getJob(){
+  return {
+    jobNumber:   $('jobNum').value.trim(),
+    client:      $('client').value.trim(),
+    date:        $('sampDate').value,
+    location:    $('sampLoc').value.trim(),
+    samplerType: $('samplerType').value,
+    volAir:      $('volAir').value,
+    wholeDay:    $('wholeDay').value
+  };
+}
+
+// Expand one base into ONE or FOUR(A-D) rows
+function pushWithSuffix(arr, base, vol, wholeDay){
+  if(wholeDay === "Y") SUFFIXES.forEach(s => arr.push({id:base+s, vol}));
+  else arr.push({id:base, vol});
+}
+
+// ===== Editable list rendering / syncing =====
+function renderList(){
+  currentJob = getJob();
+  if(!currentSamples.length){ $('listOut').innerHTML=''; return; }
+  let html = `<p style="margin-top:10px"><b>${currentSamples.length}</b> samples in list — 可直接編輯 ID / Vol，或按 ✕ 刪除。</p>`;
+  html += '<table><tr><th>#</th><th>Sample ID</th><th>Vol (L)</th><th></th></tr>';
+  currentSamples.forEach((s,i)=>{
+    html += `<tr>
+      <td>${i+1}</td>
+      <td><input class="ed-id" value="${esc(s.id)}"></td>
+      <td><input class="ed-vol" value="${esc(s.vol)}"></td>
+      <td><button class="del-btn" onclick="removeRow(${i})">✕</button></td>
+    </tr>`;
+  });
+  html += '</table>';
+  $('listOut').innerHTML = html;
+}
+
+// Read current input values back into the array (preserves manual edits)
+function syncFromTable(){
+  const ids  = document.querySelectorAll('.ed-id');
+  const vols = document.querySelectorAll('.ed-vol');
+  if(!ids.length) return;
+  const arr = [];
+  ids.forEach((el,i)=>{
+    const id = el.value.trim();
+    const vol = vols[i] ? vols[i].value.trim() : '';
+    if(id !== '' || vol !== '') arr.push({id, vol});
+  });
+  currentSamples = arr;
+}
+
+function removeRow(i){
+  syncFromTable();
+  currentSamples.splice(i,1);
+  renderList();
+}
+
+function addEmptyRow(){
+  syncFromTable();
+  currentSamples.push({id:'', vol: $('volAir').value || ''});
+  renderList();
+}
+
+// ===== Append actions =====
+function addSPRange(){
+  syncFromTable();
+  const job = getJob();
+  const spFrom=$('spFrom').value, spTo=$('spTo').value;
+  const exFrom=$('exFrom').value, exTo=$('exTo').value;
+  if(!job.wholeDay){ showError("請先選擇 Whole Day (ONE / FOUR)。"); return; }
+  if(!spFrom || !spTo){ showError("請選擇 SP From / SP To。"); return; }
+  const fromNum=parseInt(spFrom.replace('SP',''),10);
+  const toNum=parseInt(spTo.replace('SP',''),10);
+  if(fromNum>toNum){ showError("SP From > SP To！"); return; }
+  let exF = exFrom?parseInt(exFrom.replace('SP',''),10):-1;
+  let exT = exTo?parseInt(exTo.replace('SP',''),10):-1;
+  if(exF!==-1 && exT===-1) exT=exF;
+  if(exF===-1 && exT!==-1) exF=exT;
+  const add=[];
+  for(let i=fromNum;i<=toNum;i++){
+    if(exF!==-1 && i>=exF && i<=exT) continue;
+    pushWithSuffix(add, "SP"+String(i).padStart(2,'0'), job.volAir, job.wholeDay);
+  }
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added ${add.length} SP sample(s).`);
+}
+
+function addCustom(){
+  syncFromTable();
+  const job = getJob();
+  const prefix = $('customPrefix').value.trim();
+  const needNum = $('customNum').value;
+  const count = parseInt($('customCount').value,10);
+  if(!job.wholeDay){ showError("請先選擇 Whole Day (ONE / FOUR)。"); return; }
+  if(!prefix){ showError("請輸入 Custom Prefix。"); return; }
+  const add=[];
+  if(needNum === "Y"){
+    if(!count || count<1){ showError("請輸入編號數量 (Count)。"); return; }
+    for(let i=1;i<=count;i++){
+      pushWithSuffix(add, prefix + String(i).padStart(2,'0'), job.volAir, job.wholeDay);
+    }
+  } else {
+    pushWithSuffix(add, prefix, job.volAir, job.wholeDay);
+  }
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added ${add.length} custom sample(s).`);
+}
+
+function addDPList(){
+  syncFromTable();
+  const job = getJob();
+  if(!job.wholeDay){ showError("請先選擇 Whole Day (ONE / FOUR)。"); return; }
+  const dps = $('dpList').value.split('\n').map(s=>s.trim()).filter(s=>s!=='');
+  if(!dps.length){ showError("DP List 是空的。"); return; }
+  const add=[];
+  dps.forEach(dp => pushWithSuffix(add, dp, job.volAir, job.wholeDay));
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added ${add.length} DP sample(s).`);
+}
+
+function addOA(){
+  syncFromTable();
+  const job = getJob();
+  if(!job.wholeDay){ showError("請先選擇 Whole Day (ONE / FOUR)。"); return; }
+  const add=[];
+  pushWithSuffix(add, "OA", job.volAir, job.wholeDay);   // O.A. carries flow rate
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added O.A. (${add.length}).`);
+}
+
+function addFB(){
+  syncFromTable();
+  const job = getJob();
+  if(!job.wholeDay){ showError("請先選擇 Whole Day (ONE / FOUR)。"); return; }
+  const add=[];
+  pushWithSuffix(add, "FB", "--", job.wholeDay);         // F.B. vol = --
+  currentSamples = currentSamples.concat(add);
+  renderList();
+  showInfo(`Added F.B. (${add.length}).`);
+}
+
+function clearList(){
+  syncFromTable();
+  if(!currentSamples.length){ showInfo("List 已經是空的。"); return; }
+  currentSamples = [];
+  $('listOut').innerHTML = '';
+  showInfo("List cleared.");
+}
+
+// ===== Download Labels.xlsx — FULL editable list =====
+function downloadLabelXls(){
+  syncFromTable();
+  if(!currentSamples.length){ showError("List 是空的，請先新增樣本！"); return; }
+  if(typeof XLSX === "undefined"){ showError("XLSX library not loaded. Check internet connection."); return; }
+
+  currentJob = getJob();
+  const loc  = currentJob.location || "";
+  const date = currentJob.date || "";
+
+  const aoa = [["SP","Location","Date"]];
+  currentSamples.forEach(s => aoa.push([s.id, loc, date]));
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:14},{wch:14},{wch:12}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Labels");
+
+  const dateStr = date.replace(/-/g,"") || "NoDate";
+  const locStr  = clean(loc) || "NoLoc";
+  const fname = `${dateStr}-${locStr}-Labels.xlsx`;
+  XLSX.writeFile(wb, fname);
+  showInfo(`Downloaded ${fname} (${currentSamples.length} labels).`);
+}
+
+// ===== Download Word Report — 送到 fill_report.php =====
+function downloadWordReport(){
+  syncFromTable();
+  if(!currentSamples.length){ showError("List 是空的，請先新增樣本！"); return; }
+
+  currentJob = getJob();
+
+  const payload = {
+    job_number: currentJob.jobNumber,
+    date:       currentJob.date,
+    client:     currentJob.client,
+    sampler:    currentJob.samplerType,
+    location:   currentJob.location,
+    samples:    currentSamples.map(s => ({ id: s.id, vol: s.vol }))
+  };
+
+  showInfo("Generating Word report...");
+
+  fetch('fill_report.php', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  .then(res => {
+    if(!res.ok) return res.text().then(t => { throw new Error(t); });
+    return res.blob();
+  })
+  .then(blob => {
+    const dateStr = (currentJob.date || "NoDate").replace(/-/g,"");
+    const locStr  = clean(currentJob.location) || "NoLoc";
+    const fname   = `${dateStr}-${locStr}-TBC.docx`;
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+
+    showInfo(`Downloaded ${fname} (${currentSamples.length} samples).`);
+  })
+  .catch(err => showError("Word 產生失敗：" + err.message));
+}
+
+// ===== Load template image =====
+$('tplImg').addEventListener('change', e=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const img = new Image();
+  img.onload = ()=>{ templateImage = img; showInfo(`Template loaded: ${img.naturalWidth}×${img.naturalHeight}`); };
+  img.onerror = ()=> showError("Image load failed.");
+  img.src = URL.createObjectURL(file);
+});
+
+// ===== Render pages =====
+async function generatePhotos(){
+  syncFromTable();
+  if(!currentSamples.length){ showError("List 是空的，請先新增樣本。"); return; }
+  if(!templateImage){ showError("請先選擇 Template image。"); return; }
+  currentJob = getJob();
+
+  const PER = parseInt($('c_perpage').value)||11;
+  const fontSize = parseInt($('c_font').value)||26;
+  const W = templateImage.naturalWidth, H = templateImage.naturalHeight;
+  const cv = $('cv'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+
+  const coord = {
+    job:   [+$('cx_job').value,  +$('cy_job').value],
+    date:  [+$('cx_date').value, +$('cy_date').value],
+    cli:   [+$('cx_cli').value,  +$('cy_cli').value],
+    smp:   [+$('cx_smp').value,  +$('cy_smp').value],
+    loc:   [+$('cx_loc').value,  +$('cy_loc').value],
+    rowX:  +$('cx_id').value,
+    rowY:  +$('cy_row').value,
+    volX:  +$('cx_vol').value,
+    rowH:  +$('ch_row').value
+  };
+
+  const pages = [];
+  for(let i=0; i<currentSamples.length; i+=PER){
+    pages.push(currentSamples.slice(i, i+PER));
+  }
+
+  renderedBlobs = [];
+  $('preview').innerHTML = '';
+  const dateStr = (currentJob.date||"NoDate").replace(/-/g,"");
+  const locStr  = clean(currentJob.location);
+
+  for(let p=0; p<pages.length; p++){
+    ctx.clearRect(0,0,W,H);
+    ctx.drawImage(templateImage,0,0,W,H);
+    ctx.fillStyle = "#000";
+    ctx.textBaseline = "top";
+    ctx.font = `${fontSize}px -apple-system, Arial, sans-serif`;
+
+    ctx.fillText(currentJob.jobNumber   || "", coord.job[0],  coord.job[1]);
+    ctx.fillText(currentJob.date        || "", coord.date[0], coord.date[1]);
+    ctx.fillText(currentJob.client      || "", coord.cli[0],  coord.cli[1]);
+    ctx.fillText(currentJob.samplerType || "", coord.smp[0],  coord.smp[1]);
+    ctx.fillText(currentJob.location    || "", coord.loc[0],  coord.loc[1]);
+
+    ctx.font = `${fontSize-2}px -apple-system, Arial, sans-serif`;
+    ctx.fillText(`Page: ${p+1} / ${pages.length}`, W-280, 220);
+
+    ctx.font = `${fontSize}px -apple-system, Arial, sans-serif`;
+    const rows = pages[p];
+    for(let j=0; j<rows.length; j++){
+      const y = coord.rowY + j*coord.rowH;
+      ctx.fillText(rows[j].id || "", coord.rowX, y);
+      if(rows[j].vol && rows[j].vol !== "--"){
+        ctx.fillText(String(rows[j].vol), coord.volX, y);
+      }
+    }
+
+    const blob = await new Promise(res => cv.toBlob(res, "image/jpeg", 0.9));
+    const name = `${dateStr}-${locStr}-${p+1}.jpg`;
+    renderedBlobs.push({name, blob});
+
+    const url = URL.createObjectURL(blob);
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `<p style="margin:4px 0;font-size:13px;color:#666">${name}</p><img src="${url}">`;
+    $('preview').appendChild(wrap);
+  }
+
+  showInfo(`Rendered ${pages.length} page(s). Scroll down to preview.`);
+}
+
+function downloadAllPhotos(){
+  if(!renderedBlobs.length){ showError("請先 Render Pages。"); return; }
+  renderedBlobs.forEach((f, i)=>{
+    setTimeout(()=>{
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(f.blob);
+      a.download = f.name;
+      document.body.appendChild(a); a.click(); a.remove();
+    }, i*250);
+  });
+  showInfo(`Downloading ${renderedBlobs.length} file(s)...`);
+}
+
+// Full reset (everything)
+function clearAll(){
+  ['jobNum','sampDate','client','sampLoc','volAir','dpList','customPrefix'].forEach(k=>$(k).value='');
+  ['samplerType','sampTime','wholeDay','spFrom','spTo','dpPrefix','dpSpTarget'].forEach(k=>$(k).selectedIndex=0);
+  $('exFrom').value=''; $('exTo').value='';
+  $('customNum').value='N'; $('customCount').value='1'; toggleCount();
+  currentSamples = []; renderedBlobs = [];
+  $('listOut').innerHTML=''; $('preview').innerHTML='';
+  $('sampDate').valueAsDate = new Date();
+  showInfo("Cleared everything.");
+}
+
+populateSPSelects();
+toggleCount();
+$('sampDate').valueAsDate = new Date();
+</script>
+</body>
+</html>

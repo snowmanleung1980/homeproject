@@ -1,0 +1,162 @@
+{
+    "companies": [
+        {
+            "id": "7e9fac46-a081-497f-9dac-c508c1402a25",
+            "name": "ALS Technichem (HK) Pty Ltd.",
+            "chi_address": "葵涌永業街1-3號, 忠信針織中心,11\/F",
+            "eng_address": "11\/F, Chung Shun Knitting Centre, 1-3 Wing Yip Street, Kwai Chung, N.T. Hong Kong",
+            "remarks": "Lunch Time: 1300-1400",
+            "contacts": []
+        },
+        {
+            "id": "857fccb7-8bbd-4a80-8198-a788015f6707",
+            "name": "Quality Pro Test-Consult Ltd.",
+            "chi_address": "沙田火炭坳背灣街38-40號華衛工貿中心5樓10室",
+            "eng_address": "UNIT 10, 5\/F WAH WAI CENTRE, 38 - 40 AU PUI WAN STREET, FOTAN, NT, HK",
+            "remarks": "Lunch Time: 1300-1400",
+            "contacts": [
+                {
+                    "id": "b3ae3c4d-84df-4d27-9bbb-62eef7886631",
+                    "name": "Ms. Peggy Chan",
+                    "tel": "3956-8717\/ 6512-8278",
+                    "is_default": true
+                }
+            ]
+        },
+        {
+            "id": "9a67d7bc-f00c-47d2-9c2f-cbc3e01f57c2",
+            "name": "CEPREI(H.K.)Calibration & Testing Centre Ltd.",
+            "chi_address": "香港上水劍橋廣場地下2號",
+            "eng_address": "Room 2, G\/F, Cambridge Plaza, 188 San Wan Road, Sheung Shui, N.T., Hong Kong",
+            "remarks": "",
+            "contacts": [
+                {
+                    "id": "8436f59e-74ad-478b-9ad5-dcdd98cf99c2",
+                    "name": "",
+                    "tel": "26680871",
+                    "is_default": true
+                }
+            ]
+        },
+        {
+            "id": "03e312e9-b767-4a60-b26d-c6b8a018a27d",
+            "name": "Cal Lab Limited",
+            "chi_address": "香港荃灣沙咀道29-35號科技中心2103室",
+            "eng_address": "Rm 2103, Technology Plaza, 29-35 Sha Tsui Road, Tsuen Wan, N.T., Hong Kong",
+            "remarks": "Lunch Time 12:00-14:00",
+            "contacts": [
+                {
+                    "id": "db289d88-3632-49b2-ac45-140d41d9747f",
+                    "name": "",
+                    "tel": "25680106",
+                    "is_default": true
+                }
+            ]
+        },
+        {
+            "id": "eb25a4f5-7745-4980-8350-941adab2f010",
+            "name": "Bio-Gene Technology Ltd",
+            "chi_address": "新界沙田安平街8號偉達中心20樓2016室",
+            "eng_address": "Unit 16, 20\/F, Grandtech Center, 8 On Ping Street, Shatin, Hong Kong",
+            "remarks": "",
+            "contacts": [
+                {
+                    "id": "d29e6788-ca05-4f7a-89a1-18bf2f3fca7a",
+                    "name": "Johnathon Au Yeung",
+                    "tel": "2646 6101\/3951 2617",
+                    "is_default": true
+                }
+            ]
+        },
+        {
+            "id": "82377cfd-f100-4039-90f3-72cae01e4088",
+            "name": "新儀公司 Science International Corporation",
+            "chi_address": "香港文咸東街16－20號至德商業大廈14字樓",
+            "eng_address": "14\/F, Gee Tuck Building, 16-20 Bonham Strand, Sheung Wan, Hong Kong",
+            "remarks": "",
+            "contacts": [
+                {
+                    "id": "ef35afad-c834-4e0c-b09a-d5738b1e3f9e",
+                    "name": "Reception \/ Joe Hui",
+                    "tel": "25437442",
+                    "is_default": true
+                }
+            ]
+        },
+        {
+            "id": "ac8da4f3-c4d0-4807-b0cc-0425c06de4aa",
+            "name": "SGS-OWC",
+            "chi_address": "新界粉嶺樂業路25號安匯中心3樓319-322室",
+            "eng_address": "Units 319-322, 3\/F, On Wui Centre, 25 Lok Yip Road",
+            "remarks": "",
+            "contacts": [
+                {
+                    "id": "d1603328-dcd3-44a8-92e1-08f81a1f4673",
+                    "name": "SGS-David Leung",
+                    "tel": "2774 7482 \/ 6437 9202",
+                    "is_default": true
+                },
+                {
+                    "id": "dd8e6475-af99-44f6-ae6f-f9952eb76e2a",
+                    "name": "SGS-Sampson",
+                    "tel": "2204 8335 \n(Ext: 1335)",
+                    "is_default": false
+                }
+            ]
+        },
+        {
+            "id": "c94c6ed5-24f0-48e3-8674-1c3ccd7363d0",
+            "name": "Guyline",
+            "chi_address": "鰂魚涌東港中心16樓1611室",
+            "eng_address": "Rm. 1611 Eastern Harbour Centre, 28 Hoi Chak St., Quarry Bay, Hong Kong",
+            "remarks": "",
+            "contacts": [
+                {
+                    "id": "f91ad01a-543b-46a4-8c7c-5a7acdf60b0a",
+                    "name": "Zoe Chan",
+                    "tel": "2856 0606",
+                    "is_default": true
+                }
+            ]
+        },
+        {
+            "id": "9d18e570-b02a-4c97-b09a-e445ff27173c",
+            "name": "Kin Keung Construction and Engineering Company Limited",
+            "chi_address": "",
+            "eng_address": "New Science Building, Lingnan University, 8 Castle Reak Road, Tuen Mun",
+            "remarks": "",
+            "contacts": [
+                {
+                    "id": "813398c8-c755-4ca9-b1b2-23fd1855991f",
+                    "name": "陳生",
+                    "tel": "6017 1263",
+                    "is_default": true
+                }
+            ]
+        },
+        {
+            "id": "8f41586a-277c-4ea1-b1a4-6e68ea2832c5",
+            "name": "Scientific Gas Engineering Co., Ltd",
+            "chi_address": "火炭坳背灣街49－51號協力工業大廈15樓1515室",
+            "eng_address": "Rm 1515, 15\/F Harry Industrial Building\n49-51 Au Pui Wan Street, Fo Tan, N.T., Hong Kong",
+            "remarks": "",
+            "contacts": []
+        },
+        {
+            "id": "cf82fe2a-0e25-442c-9f01-3571ebd38e2d",
+            "name": "InnoTech Instrumentation Co., Limited",
+            "chi_address": "",
+            "eng_address": "Unit D, 21\/F, Yan's Tower, 27 Wong Chuk Hang Road, Hong Kong",
+            "remarks": "",
+            "contacts": [
+                {
+                    "id": "781f4bc0-1696-4887-90b6-dc811bb719d5",
+                    "name": "Chris Kan",
+                    "tel": "2553 7101",
+                    "is_default": true
+                }
+            ]
+        }
+    ],
+    "updated_at": "2026-12-12T23:49:55+08:00"
+}
